@@ -1,0 +1,129 @@
+﻿from __future__ import annotations
+
+import json
+import re
+import shutil
+import subprocess
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+
+import yt_dlp
+
+
+MIN_DURATION_SEC = 60
+MAX_DURATION_SEC = 7200
+
+
+@dataclass
+class IngestResult:
+    job_id: str
+    job_dir: Path
+    video_path: Path
+    audio_path: Path
+    duration_sec: float
+    title: str
+
+
+def _is_url(value: str) -> bool:
+    return bool(re.match(r"^https?://", value.strip(), re.IGNORECASE))
+
+
+def _run(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    if proc.returncode != 0:
+        raise RuntimeError(f"Command failed ({' '.join(cmd[:3])}):\n{proc.stderr.strip()}")
+    return proc
+
+
+def _probe_video(video_path: Path) -> float:
+    proc = _run([
+        "ffprobe",
+        "-v", "error",
+        "-show_entries", "format=duration",
+        "-of", "json",
+        str(video_path),
+    ])
+    data = json.loads(proc.stdout)
+    duration = float(data["format"]["duration"])
+
+    audio_check = _run([
+        "ffprobe",
+        "-v", "error",
+        "-select_streams", "a:0",
+        "-show_entries", "stream=codec_type",
+        "-of", "default=noprint_wrappers=1:nokey=1",
+        str(video_path),
+    ])
+    if "audio" not in audio_check.stdout:
+        raise ValueError("Source video has no audio track to transcribe.")
+    return duration
+
+
+def ingest_video(source: str, tmp_root: Path | str = "tmp", job_id: str | None = None) -> IngestResult:
+    job_id = job_id or uuid.uuid4().hex[:10]
+    job_dir = Path(tmp_root) / job_id
+    job_dir.mkdir(parents=True, exist_ok=True)
+
+    video_path = job_dir / "source.mp4"
+    audio_path = job_dir / "audio.mp3"
+
+    if _is_url(source):
+        print(f"[ingest] Downloading video via yt_dlp -> {video_path}")
+        ydl_opts = {
+            "format": "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/best[height<=1080][ext=mp4]/best",
+            "merge_output_format": "mp4",
+            "noplaylist": True,
+            "outtmpl": str(video_path),
+            "quiet": True,
+            "no_warnings": True,
+        }
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(source.strip(), download=True)
+            title = info.get("title", "YouTube Video")
+    else:
+        src_path = Path(source).expanduser().resolve()
+        if not src_path.exists():
+            raise FileNotFoundError(f"Local video not found: {src_path}")
+        print(f"[ingest] Copying local video -> {video_path}")
+        shutil.copy2(src_path, video_path)
+        title = src_path.stem
+
+    duration_sec = _probe_video(video_path)
+    if duration_sec < MIN_DURATION_SEC:
+        raise ValueError(f"Video too short ({duration_sec:.1f}s). Minimum is {MIN_DURATION_SEC}s.")
+    if duration_sec > MAX_DURATION_SEC:
+        raise ValueError(f"Video too long ({duration_sec:.1f}s). Maximum is {MAX_DURATION_SEC}s.")
+
+    print(f"[ingest] Extracting 16 kHz mono audio -> {audio_path}")
+    _run([
+        "ffmpeg",
+        "-y",
+        "-i", str(video_path),
+        "-vn",
+        "-ac", "1",
+        "-ar", "16000",
+        "-b:a", "64k",
+        str(audio_path),
+    ])
+
+    return IngestResult(
+        job_id=job_id,
+        job_dir=job_dir,
+        video_path=video_path,
+        audio_path=audio_path,
+        duration_sec=duration_sec,
+        title=title,
+    )
+
+
+if __name__ == "__main__":
+    import sys
+
+    if len(sys.argv) < 2:
+        print("Usage: python pipeline/ingest.py <youtube_url_or_local_mp4>")
+        sys.exit(1)
+
+    res = ingest_video(sys.argv[1])
+    print(f"Done! job_id={res.job_id} | duration={res.duration_sec:.1f}s | title={res.title}")
+    print(f"Files: {res.video_path} ({res.video_path.stat().st_size / 1e6:.1f} MB), {res.audio_path} ({res.audio_path.stat().st_size / 1e6:.1f} MB)")
