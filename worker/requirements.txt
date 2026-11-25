@@ -1,0 +1,5 @@
+yt-dlp
+deepgram-sdk
+google-genai
+pydantic
+python-dotenv
