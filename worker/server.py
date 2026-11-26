@@ -1,0 +1,115 @@
+﻿from __future__ import annotations
+
+import json
+import os
+import shutil
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
+
+from dotenv import load_dotenv
+from fastapi import BackgroundTasks, FastAPI, Header, HTTPException
+from pydantic import BaseModel
+
+from pipeline.captions import burn_captions
+from pipeline.cut import cut_clips
+from pipeline.db import insert_clips, update_job
+from pipeline.highlight import pick_highlights
+from pipeline.ingest import ingest_video
+from pipeline.reframe import reframe_to_vertical
+from pipeline.storage import upload_file_to_storage
+from pipeline.transcribe import transcribe_audio
+
+load_dotenv()
+
+app = FastAPI(title="Clippling Worker API")
+
+
+class JobRequest(BaseModel):
+    job_id: str
+    user_id: str
+    source_url: str
+    num_clips: int = 5
+    lang: str = "multi"
+
+
+def _process_single_clip(job_id: str, user_id: str, item: dict, meta: dict) -> dict:
+    raw_mp4 = Path(item["video_path"])
+    words_json_path = Path(item["words_path"])
+    out_dir = raw_mp4.parent
+
+    vertical_mp4 = out_dir / f"{raw_mp4.stem}_9x16.mp4"
+    final_short = out_dir / raw_mp4.name.replace("clip_", "short_", 1)
+
+    reframe_to_vertical(raw_mp4, vertical_mp4)
+    burn_captions(vertical_mp4, words_json_path, final_short)
+
+    object_key = f"{user_id}/{job_id}/{final_short.name}"
+    video_url = upload_file_to_storage(final_short, object_key)
+    words_data = json.loads(words_json_path.read_text(encoding="utf-8"))
+
+    return {
+        "job_id": job_id,
+        "title": item["title"],
+        "virality_score": meta.get("virality_score"),
+        "hook_reason": meta.get("hook_reason"),
+        "start_sec": meta.get("start_sec", 0.0),
+        "end_sec": meta.get("end_sec", item["duration_sec"]),
+        "duration_sec": item["duration_sec"],
+        "video_url": video_url,
+        "words_json": words_data,
+    }
+
+
+def _run_job(req: JobRequest) -> None:
+    tmp_dir = Path("tmp") / req.job_id
+    out_dir = Path("output") / req.job_id
+    try:
+        update_job(req.job_id, {"status": "processing"})
+
+        ingest = ingest_video(req.source_url, job_id=req.job_id)
+        update_job(req.job_id, {"title": ingest.title, "duration_sec": ingest.duration_sec})
+
+        transcribe_audio(ingest.job_dir, language=req.lang)
+        highlights = pick_highlights(ingest.job_dir, num_clips=req.num_clips)
+        cut_items = cut_clips(ingest.job_dir)
+
+        meta_by_title = {h["title"]: h for h in highlights}
+        clip_rows: list[dict] = []
+
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            futures = [
+                pool.submit(_process_single_clip, req.job_id, req.user_id, item, meta_by_title.get(item["title"], {}))
+                for item in cut_items
+            ]
+            for fut in as_completed(futures):
+                clip_rows.append(fut.result())
+
+        insert_clips(clip_rows)
+        update_job(req.job_id, {"status": "done"})
+    except Exception as exc:
+        try:
+            update_job(req.job_id, {"status": "failed", "error_message": str(exc)[:500]})
+        except Exception:
+            pass
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        shutil.rmtree(out_dir, ignore_errors=True)
+
+
+@app.get("/health")
+def health() -> dict:
+    return {"status": "ok"}
+
+
+@app.post("/jobs")
+def enqueue_job(
+    req: JobRequest,
+    background_tasks: BackgroundTasks,
+    authorization: str = Header(default=""),
+) -> dict:
+    expected = os.getenv("WORKER_SECRET", "")
+    if expected and authorization != f"Bearer {expected}":
+        raise HTTPException(status_code=401, detail="Unauthorized")
+
+    background_tasks.add_task(_run_job, req)
+    return {"accepted": True, "job_id": req.job_id}

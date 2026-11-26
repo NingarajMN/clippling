@@ -5,3 +5,4 @@ pydantic
 python-dotenv
 opencv-python<5
 numpy
+boto3
