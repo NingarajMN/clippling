@@ -1,5 +1,7 @@
-yt-dlp
+﻿yt-dlp
 deepgram-sdk
 google-genai
 pydantic
 python-dotenv
+opencv-python<5
+numpy
