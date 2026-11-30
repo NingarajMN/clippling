@@ -49,12 +49,16 @@ export async function getOrCreateProfile(
   return again as Profile;
 }
 
-/** Profile + recent jobs (with clips) for a verified user id. */
+/** Profile + recent jobs (with clips) for the signed-in user (enforced by RLS). */
 export async function getDashboardData(user: Pick<User, "id" | "email">): Promise<DashboardData> {
-  const admin = createAdminClient();
-  const [profile, jobsRes] = await Promise.all([
-    getOrCreateProfile(user, admin),
-    admin
+  const supabase = await createClient();
+  const [profileRes, jobsRes] = await Promise.all([
+    supabase
+      .from("profiles")
+      .select("id, email, plan_tier, credits_remaining")
+      .eq("id", user.id)
+      .maybeSingle(),
+    supabase
       .from("jobs")
       .select(
         "id, source_type, source_url, title, duration_sec, status, error_message, created_at, updated_at, " +
@@ -64,7 +68,11 @@ export async function getDashboardData(user: Pick<User, "id" | "email">): Promis
       .order("created_at", { ascending: false })
       .limit(30),
   ]);
+  if (profileRes.error) throw new Error(`Failed to load profile: ${profileRes.error.message}`);
   if (jobsRes.error) throw new Error(`Failed to load jobs: ${jobsRes.error.message}`);
+
+  const profile =
+    (profileRes.data as Profile | null) ?? (await getOrCreateProfile(user));
 
   const jobs = ((jobsRes.data ?? []) as unknown as Job[]).map((job) => ({
     ...job,
