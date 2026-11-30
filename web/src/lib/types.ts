@@ -1,0 +1,42 @@
+export type JobStatus = "queued" | "processing" | "done" | "failed";
+export type SourceType = "youtube" | "upload";
+
+export type Profile = {
+  id: string;
+  email: string | null;
+  plan_tier: string;
+  credits_remaining: number;
+};
+
+export type Clip = {
+  id: string;
+  job_id: string;
+  title: string | null;
+  virality_score: number | null;
+  hook_reason: string | null;
+  start_sec: number | null;
+  end_sec: number | null;
+  duration_sec: number | null;
+  video_url: string | null;
+  created_at: string;
+};
+
+export type Job = {
+  id: string;
+  source_type: SourceType;
+  source_url: string;
+  title: string | null;
+  duration_sec: number | null;
+  status: JobStatus;
+  error_message: string | null;
+  created_at: string;
+  updated_at: string | null;
+  clips: Clip[];
+};
+
+export type DashboardData = {
+  profile: Profile;
+  jobs: Job[];
+};
+
+export const ACTIVE_STATUSES: JobStatus[] = ["queued", "processing"];

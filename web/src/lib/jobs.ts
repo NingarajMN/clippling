@@ -1,0 +1,91 @@
+import "server-only";
+import { randomBytes } from "node:crypto";
+
+export const UPLOADS_BUCKET = process.env.SUPABASE_UPLOADS_BUCKET ?? "uploads";
+export const MAX_UPLOAD_MB = Number(process.env.MAX_UPLOAD_MB ?? 500);
+export const MAX_ACTIVE_JOBS = Number(process.env.MAX_ACTIVE_JOBS ?? 3);
+/** How long the worker's signed download URL for an uploaded MP4 stays valid. */
+export const UPLOAD_SIGNED_URL_TTL_SEC = 60 * 60 * 6;
+
+const ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
+
+/** Short, URL-safe, unguessable id, e.g. "k3x9q2m7pz1a". */
+export function shortId(length = 12): string {
+  const bytes = randomBytes(length);
+  let out = "";
+  for (let i = 0; i < length; i++) out += ALPHABET[bytes[i] % ALPHABET.length];
+  return out;
+}
+
+const YOUTUBE_HOSTS = new Set([
+  "youtube.com",
+  "www.youtube.com",
+  "m.youtube.com",
+  "music.youtube.com",
+  "youtu.be",
+]);
+
+/** Returns a normalized YouTube URL or null if the input isn't a single-video YouTube link. */
+export function normalizeYouTubeUrl(input: string): string | null {
+  let url: URL;
+  try {
+    url = new URL(input.trim());
+  } catch {
+    return null;
+  }
+  if (!["http:", "https:"].includes(url.protocol) || !YOUTUBE_HOSTS.has(url.hostname)) return null;
+
+  let videoId: string | null = null;
+  if (url.hostname === "youtu.be") {
+    videoId = url.pathname.slice(1).split("/")[0] || null;
+  } else if (url.pathname === "/watch") {
+    videoId = url.searchParams.get("v");
+  } else {
+    const match = url.pathname.match(/^\/(?:shorts|live|embed)\/([^/?#]+)/);
+    videoId = match?.[1] ?? null;
+  }
+  if (!videoId || !/^[A-Za-z0-9_-]{6,20}$/.test(videoId)) return null;
+  return `https://www.youtube.com/watch?v=${videoId}`;
+}
+
+/** Keeps uploaded object keys predictable and safe: "My Podcast #12.mp4" -> "my-podcast-12.mp4". */
+export function sanitizeFilename(name: string): string {
+  const base = name.replace(/\.[^.]+$/, "");
+  const slug = base
+    .normalize("NFKD")
+    .replace(/[^\w\s-]/g, "")
+    .trim()
+    .replace(/[\s_]+/g, "-")
+    .toLowerCase()
+    .slice(0, 60);
+  return `${slug || "video"}.mp4`;
+}
+
+type WorkerPayload = {
+  job_id: string;
+  user_id: string;
+  source_url: string;
+  num_clips: number;
+  lang: string;
+};
+
+/** Triggers the Render worker. Generous timeout because free Render instances cold-start (~30-60s). */
+export async function triggerWorker(payload: WorkerPayload): Promise<void> {
+  const workerUrl = process.env.WORKER_URL?.replace(/\/+$/, "");
+  const secret = process.env.WORKER_SECRET;
+  if (!workerUrl || !secret) throw new Error("Worker is not configured (WORKER_URL / WORKER_SECRET).");
+
+  const res = await fetch(`${workerUrl}/jobs`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${secret}` },
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(75_000),
+    cache: "no-store",
+  });
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    throw new Error(`Worker rejected job (${res.status}): ${text.slice(0, 200)}`);
+  }
+  const body = (await res.json().catch(() => null)) as { accepted?: boolean } | null;
+  if (!body?.accepted) throw new Error("Worker did not accept the job.");
+}

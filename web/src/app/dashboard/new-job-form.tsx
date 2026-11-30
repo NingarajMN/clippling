@@ -1,0 +1,273 @@
+"use client";
+
+import { useRef, useState, type FormEvent } from "react";
+import { FileVideo, Link2, Loader2, Upload, Wand2, X } from "lucide-react";
+
+type Tab = "youtube" | "upload";
+
+export function NewJobForm({
+  disabled,
+  onCreated,
+}: {
+  disabled: boolean;
+  onCreated: () => Promise<void> | void;
+}) {
+  const [tab, setTab] = useState<Tab>("youtube");
+  const [url, setUrl] = useState("");
+  const [file, setFile] = useState<File | null>(null);
+  const [numClips, setNumClips] = useState(5);
+  const [phase, setPhase] = useState<null | "uploading" | "submitting">(null);
+  const [progress, setProgress] = useState(0);
+  const [error, setError] = useState<string | null>(null);
+  const [success, setSuccess] = useState<string | null>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const [dragOver, setDragOver] = useState(false);
+
+  const busy = phase !== null;
+
+  async function createJob(body: Record<string, unknown>) {
+    setPhase("submitting");
+    const res = await fetch("/api/jobs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...body, num_clips: numClips }),
+    });
+    const data = (await res.json().catch(() => ({}))) as { error?: string; job_id?: string };
+    if (!res.ok) throw new Error(data.error ?? `Request failed (${res.status})`);
+    return data.job_id!;
+  }
+
+  async function onSubmit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    setError(null);
+    setSuccess(null);
+    try {
+      if (tab === "youtube") {
+        await createJob({ source_type: "youtube", source_url: url });
+        setUrl("");
+      } else {
+        if (!file) throw new Error("Choose a video file first.");
+        const path = await uploadFile(file, setProgress, () => setPhase("uploading"));
+        await createJob({ source_type: "upload", storage_path: path, title: file.name.replace(/\.[^.]+$/, "") });
+        setFile(null);
+        if (fileInput.current) fileInput.current.value = "";
+      }
+      setSuccess("Job queued! Clips usually appear in a few minutes.");
+      await onCreated();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setPhase(null);
+      setProgress(0);
+    }
+  }
+
+  function pickFile(f: File | undefined) {
+    if (!f) return;
+    if (!f.type.startsWith("video/")) {
+      setError("Please choose a video file (MP4, MOV, WebM).");
+      return;
+    }
+    setError(null);
+    setFile(f);
+  }
+
+  return (
+    <form
+      onSubmit={onSubmit}
+      className="rounded-2xl border border-white/10 bg-zinc-900/60 p-4 sm:p-5"
+    >
+      <div className="mb-4 inline-grid grid-cols-2 gap-1 rounded-xl bg-white/5 p-1 text-sm">
+        {(
+          [
+            ["youtube", "YouTube link", Link2],
+            ["upload", "Upload MP4", Upload],
+          ] as const
+        ).map(([value, label, Icon]) => (
+          <button
+            key={value}
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              setTab(value);
+              setError(null);
+            }}
+            className={`flex items-center justify-center gap-2 rounded-lg px-4 py-1.5 transition ${
+              tab === value ? "bg-zinc-800 text-white shadow" : "text-zinc-400 hover:text-white"
+            }`}
+          >
+            <Icon className="size-3.5" />
+            {label}
+          </button>
+        ))}
+      </div>
+
+      <div className="flex flex-col gap-3 lg:flex-row">
+        <div className="flex-1">
+          {tab === "youtube" ? (
+            <input
+              type="url"
+              required
+              inputMode="url"
+              placeholder="https://www.youtube.com/watch?v=..."
+              value={url}
+              onChange={(e) => setUrl(e.target.value)}
+              disabled={busy || disabled}
+              className="h-12 w-full rounded-xl border border-white/10 bg-zinc-950 px-4 text-sm outline-none placeholder:text-zinc-600 focus:border-violet-500 disabled:opacity-60"
+            />
+          ) : (
+            <div
+              onDragOver={(e) => {
+                e.preventDefault();
+                setDragOver(true);
+              }}
+              onDragLeave={() => setDragOver(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setDragOver(false);
+                pickFile(e.dataTransfer.files?.[0]);
+              }}
+              onClick={() => !busy && fileInput.current?.click()}
+              className={`flex h-12 cursor-pointer items-center gap-3 rounded-xl border border-dashed px-4 text-sm transition ${
+                dragOver ? "border-violet-400 bg-violet-500/10" : "border-white/15 bg-zinc-950 hover:border-white/30"
+              }`}
+            >
+              <input
+                ref={fileInput}
+                type="file"
+                accept="video/mp4,video/quicktime,video/webm"
+                className="hidden"
+                onChange={(e) => pickFile(e.target.files?.[0])}
+              />
+              <FileVideo className="size-4 shrink-0 text-zinc-500" />
+              {file ? (
+                <>
+                  <span className="truncate">{file.name}</span>
+                  <span className="shrink-0 text-zinc-500">{(file.size / 1024 / 1024).toFixed(1)} MB</span>
+                  {!busy && (
+                    <button
+                      type="button"
+                      aria-label="Remove file"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setFile(null);
+                        if (fileInput.current) fileInput.current.value = "";
+                      }}
+                      className="ml-auto text-zinc-500 hover:text-white"
+                    >
+                      <X className="size-4" />
+                    </button>
+                  )}
+                </>
+              ) : (
+                <span className="text-zinc-500">Drop a video here or click to browse</span>
+              )}
+            </div>
+          )}
+        </div>
+
+        <div className="flex gap-3">
+          <label className="flex h-12 items-center gap-2 rounded-xl border border-white/10 bg-zinc-950 px-3 text-sm text-zinc-400">
+            Clips
+            <select
+              value={numClips}
+              onChange={(e) => setNumClips(Number(e.target.value))}
+              disabled={busy}
+              className="bg-transparent text-white outline-none"
+            >
+              {[3, 5, 8, 10].map((n) => (
+                <option key={n} value={n} className="bg-zinc-900">
+                  {n}
+                </option>
+              ))}
+            </select>
+          </label>
+          <button
+            type="submit"
+            disabled={busy || disabled || (tab === "upload" && !file)}
+            className="flex h-12 flex-1 items-center justify-center gap-2 rounded-xl bg-violet-600 px-5 text-sm font-medium transition hover:bg-violet-500 disabled:cursor-not-allowed disabled:opacity-50 lg:flex-none"
+          >
+            {busy ? <Loader2 className="size-4 animate-spin" /> : <Wand2 className="size-4" />}
+            {phase === "uploading"
+              ? `Uploading ${progress}%`
+              : phase === "submitting"
+                ? "Starting…"
+                : "Generate Shorts"}
+          </button>
+        </div>
+      </div>
+
+      {phase === "uploading" && (
+        <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-white/10">
+          <div className="h-full bg-violet-500 transition-[width]" style={{ width: `${progress}%` }} />
+        </div>
+      )}
+      {disabled && (
+        <p className="mt-3 rounded-lg bg-amber-500/10 px-3 py-2 text-sm text-amber-200">
+          You&apos;ve used all your minutes. Upgrade to keep creating Shorts.
+        </p>
+      )}
+      {error && (
+        <p role="alert" className="mt-3 rounded-lg bg-red-500/10 px-3 py-2 text-sm text-red-300">
+          {error}
+        </p>
+      )}
+      {success && (
+        <p role="status" className="mt-3 rounded-lg bg-emerald-500/10 px-3 py-2 text-sm text-emerald-300">
+          {success}
+        </p>
+      )}
+    </form>
+  );
+}
+
+/**
+ * 1) Ask our API for a signed upload URL (scoped to {user_id}/...).
+ * 2) PUT the file directly to Supabase Storage with XHR so we can show progress.
+ * Returns the storage object path.
+ */
+async function uploadFile(
+  file: File,
+  onProgress: (pct: number) => void,
+  onStart: () => void,
+): Promise<string> {
+  const res = await fetch("/api/uploads", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ filename: file.name, size: file.size, content_type: file.type || "video/mp4" }),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    error?: string;
+    bucket?: string;
+    path?: string;
+    token?: string;
+  };
+  if (!res.ok || !data.path || !data.token || !data.bucket) {
+    throw new Error(data.error ?? "Could not start upload.");
+  }
+
+  onStart();
+  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!.replace(/\/+$/, "");
+  const endpoint =
+    `${supabaseUrl}/storage/v1/object/upload/sign/${data.bucket}/` +
+    `${data.path.split("/").map(encodeURIComponent).join("/")}?token=${encodeURIComponent(data.token)}`;
+
+  await new Promise<void>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("PUT", endpoint);
+    xhr.setRequestHeader("apikey", process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!);
+    xhr.setRequestHeader("Content-Type", file.type || "video/mp4");
+    xhr.setRequestHeader("x-upsert", "false");
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable) onProgress(Math.round((e.loaded / e.total) * 100));
+    };
+    xhr.onload = () =>
+      xhr.status >= 200 && xhr.status < 300
+        ? resolve()
+        : reject(new Error(`Upload failed (${xhr.status}): ${xhr.responseText.slice(0, 200)}`));
+    xhr.onerror = () => reject(new Error("Upload failed: network error."));
+    xhr.send(file);
+  });
+
+  return data.path;
+}

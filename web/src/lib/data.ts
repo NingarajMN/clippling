@@ -1,0 +1,77 @@
+import "server-only";
+import type { SupabaseClient, User } from "@supabase/supabase-js";
+import { createAdminClient, createClient } from "@/lib/supabase/server";
+import type { DashboardData, Job, Profile } from "@/lib/types";
+
+const FREE_TIER_CREDITS = 30;
+
+/** Returns the verified user (validated against Supabase Auth) or null. */
+export async function getUser(): Promise<User | null> {
+  const supabase = await createClient();
+  const { data, error } = await supabase.auth.getUser();
+  if (error || !data.user) return null;
+  return data.user;
+}
+
+/**
+ * Loads the user's profile, creating it if the signup trigger hasn't run
+ * (e.g. accounts created before the trigger existed).
+ */
+export async function getOrCreateProfile(
+  user: Pick<User, "id" | "email">,
+  admin: SupabaseClient = createAdminClient(),
+): Promise<Profile> {
+  const { data, error } = await admin
+    .from("profiles")
+    .select("id, email, plan_tier, credits_remaining")
+    .eq("id", user.id)
+    .maybeSingle();
+  if (error) throw new Error(`Failed to load profile: ${error.message}`);
+  if (data) return data as Profile;
+
+  const { data: created, error: insertError } = await admin
+    .from("profiles")
+    .upsert(
+      { id: user.id, email: user.email ?? null, plan_tier: "free", credits_remaining: FREE_TIER_CREDITS },
+      { onConflict: "id", ignoreDuplicates: true },
+    )
+    .select("id, email, plan_tier, credits_remaining")
+    .maybeSingle();
+  if (insertError) throw new Error(`Failed to create profile: ${insertError.message}`);
+  if (created) return created as Profile;
+
+  // Lost a race with the trigger: read again.
+  const { data: again } = await admin
+    .from("profiles")
+    .select("id, email, plan_tier, credits_remaining")
+    .eq("id", user.id)
+    .single();
+  return again as Profile;
+}
+
+/** Profile + recent jobs (with clips) for a verified user id. */
+export async function getDashboardData(user: Pick<User, "id" | "email">): Promise<DashboardData> {
+  const admin = createAdminClient();
+  const [profile, jobsRes] = await Promise.all([
+    getOrCreateProfile(user, admin),
+    admin
+      .from("jobs")
+      .select(
+        "id, source_type, source_url, title, duration_sec, status, error_message, created_at, updated_at, " +
+          "clips(id, job_id, title, virality_score, hook_reason, start_sec, end_sec, duration_sec, video_url, created_at)",
+      )
+      .eq("user_id", user.id)
+      .order("created_at", { ascending: false })
+      .limit(30),
+  ]);
+  if (jobsRes.error) throw new Error(`Failed to load jobs: ${jobsRes.error.message}`);
+
+  const jobs = ((jobsRes.data ?? []) as unknown as Job[]).map((job) => ({
+    ...job,
+    clips: [...(job.clips ?? [])].sort(
+      (a, b) => (b.virality_score ?? 0) - (a.virality_score ?? 0),
+    ),
+  }));
+
+  return { profile, jobs };
+}
