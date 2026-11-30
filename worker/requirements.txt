@@ -6,3 +6,6 @@ python-dotenv
 opencv-python<5
 numpy
 boto3
+fastapi
+uvicorn[standard]
+httpx

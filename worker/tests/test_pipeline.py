@@ -1,0 +1,163 @@
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+from pipeline.captions import _fmt_ass_time, _group_words, generate_ass
+from pipeline.cut import _slugify
+from pipeline.db import insert_clips, update_job
+from pipeline.highlight import _snap_to_words
+from pipeline.ingest import MAX_DURATION_SEC, MIN_DURATION_SEC, _is_url, _probe_video, ingest_video
+from pipeline.storage import upload_file_to_storage
+
+
+class TestCaptions(unittest.TestCase):
+    def test_fmt_ass_time(self):
+        self.assertEqual(_fmt_ass_time(-5.0), "0:00:00.00")
+        self.assertEqual(_fmt_ass_time(0.0), "0:00:00.00")
+        self.assertEqual(_fmt_ass_time(65.5), "0:01:05.50")
+        self.assertEqual(_fmt_ass_time(3661.25), "1:01:01.25")
+
+    def test_group_words_splits_on_max_words_gap_and_punctuation(self):
+        words = [
+            {"word": "hello", "punctuated_word": "Hello", "start": 0.0, "end": 0.3},
+            {"word": "world", "punctuated_word": "world.", "start": 0.35, "end": 0.6},
+            {"word": "next", "punctuated_word": "Next", "start": 0.65, "end": 0.9},
+            {"word": "big", "punctuated_word": "big", "start": 2.0, "end": 2.2},
+            {"word": "one", "punctuated_word": "one", "start": 2.25, "end": 2.4},
+            {"word": "two", "punctuated_word": "two", "start": 2.45, "end": 2.6},
+            {"word": "three", "punctuated_word": "three", "start": 2.65, "end": 2.9},
+        ]
+        groups = _group_words(words, max_words=3, max_gap=0.45)
+        self.assertEqual(len(groups), 4)
+        self.assertEqual([w["word"] for w in groups[0]], ["hello", "world"])
+        self.assertEqual([w["word"] for w in groups[1]], ["next"])
+        self.assertEqual([w["word"] for w in groups[2]], ["big", "one", "two"])
+        self.assertEqual([w["word"] for w in groups[3]], ["three"])
+
+    def test_generate_ass_creates_dialogue_events(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            words_path = Path(tmp) / "words.json"
+            ass_path = Path(tmp) / "out.ass"
+            words_path.write_text(
+                json.dumps(
+                    [
+                        {"word": "watch", "punctuated_word": "Watch", "start": 0.0, "end": 0.4},
+                        {"word": "this", "punctuated_word": "this!", "start": 0.45, "end": 0.8},
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            res = generate_ass(words_path, ass_path)
+            self.assertEqual(res, ass_path)
+            content = ass_path.read_text(encoding="utf-8")
+            self.assertIn("[Script Info]", content)
+            self.assertIn("Dialogue:", content)
+            self.assertIn("WATCH", content)
+
+
+class TestCutAndHighlight(unittest.TestCase):
+    def test_slugify(self):
+        self.assertEqual(_slugify("Top 5 AI Tips!"), "top_5_ai_tips")
+        self.assertEqual(_slugify("!!!"), "clip")
+        self.assertLessEqual(len(_slugify("a" * 80, max_len=36)), 36)
+
+    def test_snap_to_words(self):
+        words = [
+            {"start": 10.0, "end": 10.4},
+            {"start": 10.5, "end": 11.0},
+            {"start": 45.0, "end": 45.6},
+        ]
+        start, end = _snap_to_words(10.1, 45.4, words)
+        self.assertEqual(start, 9.85)
+        self.assertEqual(end, 45.75)
+
+        # Empty word list returns rounded inputs
+        self.assertEqual(_snap_to_words(1.234, 9.876, []), (1.23, 9.88))
+
+
+class TestIngest(unittest.TestCase):
+    def test_is_url(self):
+        self.assertTrue(_is_url("https://www.youtube.com/watch?v=abc"))
+        self.assertTrue(_is_url("  http://example.com/v.mp4 "))
+        self.assertFalse(_is_url("C:/videos/test.mp4"))
+
+    def test_probe_video_requires_audio_track(self):
+        dur_proc = MagicMock(returncode=0, stdout=json.dumps({"format": {"duration": "120.5"}}), stderr="")
+        no_audio = MagicMock(returncode=0, stdout="", stderr="")
+        with patch("pipeline.ingest.subprocess.run", side_effect=[dur_proc, no_audio]):
+            with self.assertRaisesRegex(ValueError, "no audio track"):
+                _probe_video(Path("fake.mp4"))
+
+    def test_ingest_video_validates_file_and_duration_bounds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(FileNotFoundError):
+                ingest_video(str(Path(tmp) / "missing.mp4"), tmp_root=tmp)
+
+            src = Path(tmp) / "input.mp4"
+            src.write_bytes(b"fake-mp4")
+
+            with patch("pipeline.ingest._probe_video", return_value=MIN_DURATION_SEC - 10):
+                with self.assertRaisesRegex(ValueError, "too short"):
+                    ingest_video(str(src), tmp_root=tmp, job_id="short1")
+
+            with patch("pipeline.ingest._probe_video", return_value=MAX_DURATION_SEC + 10):
+                with self.assertRaisesRegex(ValueError, "too long"):
+                    ingest_video(str(src), tmp_root=tmp, job_id="long1")
+
+
+class TestDbAndStorage(unittest.TestCase):
+    def test_update_job_and_insert_clips(self):
+        env = {"SUPABASE_URL": "https://proj.supabase.co/", "SUPABASE_SERVICE_ROLE_KEY": "srv-key"}
+        ok_resp = MagicMock(status_code=204, text="")
+        err_resp = MagicMock(status_code=500, text="boom")
+
+        with patch.dict(os.environ, env, clear=False):
+            with patch("pipeline.db.httpx.patch", return_value=ok_resp) as m_patch:
+                update_job("job123", {"status": "processing"})
+                m_patch.assert_called_once()
+                _, kwargs = m_patch.call_args
+                self.assertEqual(kwargs["params"], {"id": "eq.job123"})
+                self.assertEqual(kwargs["json"], {"status": "processing"})
+
+            with patch("pipeline.db.httpx.patch", return_value=err_resp):
+                with self.assertRaisesRegex(RuntimeError, "update_job failed"):
+                    update_job("job123", {"status": "done"})
+
+            with patch("pipeline.db.httpx.post") as m_post:
+                insert_clips([])
+                m_post.assert_not_called()
+
+            with patch("pipeline.db.httpx.post", return_value=MagicMock(status_code=201, text="")) as m_post:
+                insert_clips([{"job_id": "job123", "title": "Clip 1"}])
+                m_post.assert_called_once()
+
+    def test_upload_file_to_storage(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f = Path(tmp) / "short.mp4"
+            f.write_bytes(b"video-bytes")
+
+            env = {
+                "SUPABASE_URL": "https://proj.supabase.co",
+                "SUPABASE_SERVICE_ROLE_KEY": "srv-key",
+                "SUPABASE_BUCKET": "clips",
+            }
+            with patch.dict(os.environ, env, clear=False):
+                with patch("pipeline.storage.httpx.post", return_value=MagicMock(status_code=200, text="")) as m_post:
+                    url = upload_file_to_storage(f, "u1/j1/short.mp4")
+                    self.assertEqual(
+                        url,
+                        "https://proj.supabase.co/storage/v1/object/public/clips/u1/j1/short.mp4",
+                    )
+                    m_post.assert_called_once()
+
+            with self.assertRaises(FileNotFoundError):
+                upload_file_to_storage(Path(tmp) / "nope.mp4", "k")
+
+
+if __name__ == "__main__":
+    unittest.main()
