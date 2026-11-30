@@ -8,12 +8,14 @@ import { ACTIVE_STATUSES, type DashboardData } from "@/lib/types";
 import { NewJobForm } from "./new-job-form";
 import { JobList } from "./job-list";
 import { ShortsGallery } from "./shorts-gallery";
+import { UpgradeModal } from "./upgrade-modal";
 
 const POLL_MS = 4000;
 
 export function Dashboard({ initialData, email }: { initialData: DashboardData; email: string }) {
   const router = useRouter();
   const [data, setData] = useState(initialData);
+  const [showUpgrade, setShowUpgrade] = useState(false);
 
   const refresh = useCallback(async () => {
     try {
@@ -73,6 +75,13 @@ export function Dashboard({ initialData, email }: { initialData: DashboardData; 
             <span className="hidden rounded-full border border-white/10 px-2.5 py-1 text-xs capitalize text-zinc-400 sm:inline">
               {profile.plan_tier}
             </span>
+            <button
+              type="button"
+              onClick={() => setShowUpgrade(true)}
+              className="rounded-lg bg-violet-600 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-violet-500"
+            >
+              Upgrade
+            </button>
             <span className="hidden max-w-48 truncate text-zinc-400 md:inline">{email}</span>
             <form action="/auth/signout" method="post">
               <button
@@ -121,6 +130,10 @@ export function Dashboard({ initialData, email }: { initialData: DashboardData; 
           <ShortsGallery clips={clips} />
         </section>
       </main>
+
+      {showUpgrade && (
+        <UpgradeModal currentTier={profile.plan_tier} onClose={() => setShowUpgrade(false)} />
+      )}
     </div>
   );
 }

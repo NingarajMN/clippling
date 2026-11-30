@@ -44,3 +44,21 @@ def insert_clips(rows: list[dict[str, Any]]) -> None:
     resp = httpx.post(f"{base}/clips", headers=headers, json=rows, timeout=60.0)
     if resp.status_code >= 300:
         raise RuntimeError(f"insert_clips failed ({resp.status_code}): {resp.text}")
+
+
+def deduct_job_credits(user_id: str, job_id: str, minutes: int) -> int:
+    """Atomically & idempotently deducts minutes via the public.deduct_job_credits RPC."""
+    base, headers = _config()
+    rpc_headers = {**headers, "Prefer": "return=representation"}
+    resp = httpx.post(
+        f"{base}/rpc/deduct_job_credits",
+        headers=rpc_headers,
+        json={"p_user_id": user_id, "p_job_id": job_id, "p_minutes": max(0, int(minutes))},
+        timeout=30.0,
+    )
+    if resp.status_code >= 300:
+        raise RuntimeError(f"deduct_job_credits failed ({resp.status_code}): {resp.text}")
+    try:
+        return int(resp.json())
+    except Exception:
+        return 0

@@ -86,6 +86,7 @@ test("triggerWorker validates env vars, sends Bearer auth, and handles responses
     source_url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
     num_clips: 5,
     lang: "multi",
+    plan_tier: "free",
   };
 
   try {

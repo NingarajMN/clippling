@@ -250,6 +250,7 @@ test("POST /api/jobs creates queued YouTube job and triggers worker with clamped
     assert.equal(state.workerPayloads.length, 1);
     assert.equal(state.workerPayloads[0].num_clips, 10);
     assert.equal(state.workerPayloads[0].lang, "en");
+    assert.equal(state.workerPayloads[0].plan_tier, "free");
   })();
 });
 

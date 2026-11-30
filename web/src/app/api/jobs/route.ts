@@ -115,6 +115,7 @@ export async function POST(request: NextRequest) {
       source_url: workerSourceUrl,
       num_clips: numClips,
       lang,
+      plan_tier: profile.plan_tier,
     });
   } catch (err) {
     const message = (err as Error).message;

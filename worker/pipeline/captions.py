@@ -14,6 +14,7 @@ WrapStyle: 0
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Shorts,Arial,74,&H00FFFFFF,&H0000FFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,6,2,2,60,60,420,1
+Style: Watermark,Arial,36,&H88FFFFFF,&H88FFFFFF,&HB0000000,&H00000000,-1,0,0,0,100,100,1,0,1,2,0,9,44,44,56,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -47,13 +48,20 @@ def _group_words(words: list[dict], max_words: int = 3, max_gap: float = 0.45) -
     return groups
 
 
-def generate_ass(words_json: Path | str, ass_path: Path | str) -> Path:
+def generate_ass(
+    words_json: Path | str,
+    ass_path: Path | str,
+    watermark: bool = False,
+) -> Path:
     words_json = Path(words_json)
     ass_path = Path(ass_path)
     words = json.loads(words_json.read_text(encoding="utf-8"))
 
     groups = _group_words(words)
     events: list[str] = []
+
+    if watermark:
+        events.append("Dialogue: 1,0:00:00.00,9:59:59.00,Watermark,,0,0,0,,clippling")
 
     for group in groups:
         for active_idx, active_word in enumerate(group):
@@ -86,13 +94,18 @@ def generate_ass(words_json: Path | str, ass_path: Path | str) -> Path:
     return ass_path
 
 
-def burn_captions(vertical_mp4: Path | str, words_json: Path | str, output_mp4: Path | str) -> Path:
+def burn_captions(
+    vertical_mp4: Path | str,
+    words_json: Path | str,
+    output_mp4: Path | str,
+    watermark: bool = False,
+) -> Path:
     vertical_mp4 = Path(vertical_mp4).resolve()
     words_json = Path(words_json).resolve()
     output_mp4 = Path(output_mp4).resolve()
 
     ass_path = output_mp4.with_suffix(".ass")
-    generate_ass(words_json, ass_path)
+    generate_ass(words_json, ass_path, watermark=watermark)
 
     # Run FFmpeg from ass_path.parent so 'ass=filename.ass' avoids Windows drive-letter escaping bugs
     cmd = [

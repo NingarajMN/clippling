@@ -9,7 +9,7 @@ from unittest.mock import MagicMock, patch
 
 from pipeline.captions import _fmt_ass_time, _group_words, generate_ass
 from pipeline.cut import _slugify
-from pipeline.db import insert_clips, update_job
+from pipeline.db import deduct_job_credits, insert_clips, update_job
 from pipeline.highlight import _snap_to_words
 from pipeline.ingest import MAX_DURATION_SEC, MIN_DURATION_SEC, _is_url, _probe_video, ingest_video
 from pipeline.storage import upload_file_to_storage
@@ -52,12 +52,17 @@ class TestCaptions(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            res = generate_ass(words_path, ass_path)
+            res = generate_ass(words_path, ass_path, watermark=False)
             self.assertEqual(res, ass_path)
             content = ass_path.read_text(encoding="utf-8")
             self.assertIn("[Script Info]", content)
             self.assertIn("Dialogue:", content)
             self.assertIn("WATCH", content)
+            self.assertNotIn("Watermark,,0,0,0,,clippling", content)
+
+            wm_path = Path(tmp) / "out_wm.ass"
+            generate_ass(words_path, wm_path, watermark=True)
+            self.assertIn("Watermark,,0,0,0,,clippling", wm_path.read_text(encoding="utf-8"))
 
 
 class TestCutAndHighlight(unittest.TestCase):
@@ -135,6 +140,17 @@ class TestDbAndStorage(unittest.TestCase):
             with patch("pipeline.db.httpx.post", return_value=MagicMock(status_code=201, text="")) as m_post:
                 insert_clips([{"job_id": "job123", "title": "Clip 1"}])
                 m_post.assert_called_once()
+
+            rpc_resp = MagicMock(status_code=200, text="27")
+            rpc_resp.json.return_value = 27
+            with patch("pipeline.db.httpx.post", return_value=rpc_resp) as m_rpc:
+                remaining = deduct_job_credits("user-1", "job123", 3)
+                self.assertEqual(remaining, 27)
+                self.assertTrue(m_rpc.call_args.args[0].endswith("/rpc/deduct_job_credits"))
+                self.assertEqual(
+                    m_rpc.call_args.kwargs["json"],
+                    {"p_user_id": "user-1", "p_job_id": "job123", "p_minutes": 3},
+                )
 
     def test_upload_file_to_storage(self):
         with tempfile.TemporaryDirectory() as tmp:

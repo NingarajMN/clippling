@@ -67,6 +67,7 @@ type WorkerPayload = {
   source_url: string;
   num_clips: number;
   lang: string;
+  plan_tier: string;
 };
 
 /** Triggers the Render worker. Generous timeout because free Render instances cold-start (~30-60s). */

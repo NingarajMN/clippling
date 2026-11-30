@@ -20,6 +20,8 @@ create trigger on_auth_user_created
   after insert on auth.users
   for each row execute function public.handle_new_user();
 
+revoke execute on function public.handle_new_user() from public, anon, authenticated;
+
 -- Backfill profiles for users who signed up before the trigger existed.
 insert into public.profiles (id, email)
 select u.id, u.email from auth.users u
@@ -27,7 +29,10 @@ on conflict (id) do nothing;
 
 -- 2. Keep jobs.updated_at fresh.
 create or replace function public.touch_updated_at()
-returns trigger language plpgsql as $$
+returns trigger
+language plpgsql
+set search_path = public
+as $$
 begin
   new.updated_at = now();
   return new;

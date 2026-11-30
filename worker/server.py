@@ -1,6 +1,7 @@
 ﻿from __future__ import annotations
 
 import json
+import math
 import os
 import shutil
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -12,7 +13,7 @@ from pydantic import BaseModel
 
 from pipeline.captions import burn_captions
 from pipeline.cut import cut_clips
-from pipeline.db import insert_clips, update_job
+from pipeline.db import deduct_job_credits, insert_clips, update_job
 from pipeline.highlight import pick_highlights
 from pipeline.ingest import ingest_video
 from pipeline.reframe import reframe_to_vertical
@@ -30,9 +31,16 @@ class JobRequest(BaseModel):
     source_url: str
     num_clips: int = 5
     lang: str = "multi"
+    plan_tier: str = "free"
 
 
-def _process_single_clip(job_id: str, user_id: str, item: dict, meta: dict) -> dict:
+def _process_single_clip(
+    job_id: str,
+    user_id: str,
+    item: dict,
+    meta: dict,
+    watermark: bool = False,
+) -> dict:
     raw_mp4 = Path(item["video_path"])
     words_json_path = Path(item["words_path"])
     out_dir = raw_mp4.parent
@@ -41,7 +49,7 @@ def _process_single_clip(job_id: str, user_id: str, item: dict, meta: dict) -> d
     final_short = out_dir / raw_mp4.name.replace("clip_", "short_", 1)
 
     reframe_to_vertical(raw_mp4, vertical_mp4)
-    burn_captions(vertical_mp4, words_json_path, final_short)
+    burn_captions(vertical_mp4, words_json_path, final_short, watermark=watermark)
 
     object_key = f"{user_id}/{job_id}/{final_short.name}"
     video_url = upload_file_to_storage(final_short, object_key)
@@ -75,16 +83,26 @@ def _run_job(req: JobRequest) -> None:
 
         meta_by_title = {h["title"]: h for h in highlights}
         clip_rows: list[dict] = []
+        watermark = req.plan_tier.strip().lower() == "free"
 
         with ThreadPoolExecutor(max_workers=3) as pool:
             futures = [
-                pool.submit(_process_single_clip, req.job_id, req.user_id, item, meta_by_title.get(item["title"], {}))
+                pool.submit(
+                    _process_single_clip,
+                    req.job_id,
+                    req.user_id,
+                    item,
+                    meta_by_title.get(item["title"], {}),
+                    watermark,
+                )
                 for item in cut_items
             ]
             for fut in as_completed(futures):
                 clip_rows.append(fut.result())
 
         insert_clips(clip_rows)
+        minutes_used = max(1, math.ceil(ingest.duration_sec / 60.0))
+        deduct_job_credits(req.user_id, req.job_id, minutes_used)
         update_job(req.job_id, {"status": "done"})
     except Exception as exc:
         try:
