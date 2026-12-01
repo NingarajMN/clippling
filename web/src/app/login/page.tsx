@@ -28,7 +28,15 @@ export default function LoginPage() {
           </Suspense>
         </div>
         <p className="mt-6 text-center text-xs text-zinc-500">
-          By continuing you agree to our Terms and Privacy Policy.
+          By continuing you agree to our{" "}
+          <Link href="/terms" className="underline hover:text-zinc-300">
+            Terms
+          </Link>{" "}
+          and{" "}
+          <Link href="/privacy" className="underline hover:text-zinc-300">
+            Privacy Policy
+          </Link>
+          .
         </p>
       </div>
     </main>

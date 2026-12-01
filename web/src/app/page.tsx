@@ -254,6 +254,12 @@ export default function HomePage() {
             <a href="#pricing" className="hover:text-zinc-300">
               Pricing
             </a>
+            <Link href="/terms" className="hover:text-zinc-300">
+              Terms
+            </Link>
+            <Link href="/privacy" className="hover:text-zinc-300">
+              Privacy
+            </Link>
             <Link href="/login" className="hover:text-zinc-300">
               Sign in
             </Link>
