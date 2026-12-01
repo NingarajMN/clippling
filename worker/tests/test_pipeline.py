@@ -11,7 +11,14 @@ from pipeline.captions import _fmt_ass_time, _group_words, generate_ass
 from pipeline.cut import _slugify
 from pipeline.db import deduct_job_credits, insert_clips, update_job
 from pipeline.highlight import _snap_to_words
-from pipeline.ingest import MAX_DURATION_SEC, MIN_DURATION_SEC, _is_url, _probe_video, ingest_video
+from pipeline.ingest import (
+    MAX_DURATION_SEC,
+    MIN_DURATION_SEC,
+    _is_direct_video_url,
+    _is_url,
+    _probe_video,
+    ingest_video,
+)
 from pipeline.storage import upload_file_to_storage
 
 
@@ -90,6 +97,15 @@ class TestIngest(unittest.TestCase):
         self.assertTrue(_is_url("https://www.youtube.com/watch?v=abc"))
         self.assertTrue(_is_url("  http://example.com/v.mp4 "))
         self.assertFalse(_is_url("C:/videos/test.mp4"))
+
+    def test_is_direct_video_url(self):
+        self.assertTrue(
+            _is_direct_video_url(
+                "https://proj.supabase.co/storage/v1/object/sign/uploads/u1/v.mp4?token=abc"
+            )
+        )
+        self.assertTrue(_is_direct_video_url("https://cdn.example.com/clip.mov"))
+        self.assertFalse(_is_direct_video_url("https://www.youtube.com/watch?v=dQw4w9WgXcQ"))
 
     def test_probe_video_requires_audio_track(self):
         dur_proc = MagicMock(returncode=0, stdout=json.dumps({"format": {"duration": "120.5"}}), stderr="")
