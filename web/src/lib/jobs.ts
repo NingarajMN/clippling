@@ -70,13 +70,18 @@ type WorkerPayload = {
   plan_tier: string;
 };
 
-/** Triggers the Render worker. Generous timeout because free Render instances cold-start (~30-60s). */
+/**
+ * Triggers the internal worker service.
+ * On Vercel Services, `WORKER_URL` is injected automatically via the service binding on `web`
+ * (available at runtime in Route Handlers only; never set manually in Vercel project env vars).
+ */
 export async function triggerWorker(payload: WorkerPayload): Promise<void> {
-  const workerUrl = process.env.WORKER_URL?.replace(/\/+$/, "");
+  const workerBase = process.env.WORKER_URL?.trim();
   const secret = process.env.WORKER_SECRET;
-  if (!workerUrl || !secret) throw new Error("Worker is not configured (WORKER_URL / WORKER_SECRET).");
+  if (!workerBase || !secret) throw new Error("Worker is not configured (WORKER_URL / WORKER_SECRET).");
 
-  const res = await fetch(`${workerUrl}/jobs`, {
+  const endpoint = new URL("jobs", workerBase.endsWith("/") ? workerBase : `${workerBase}/`);
+  const res = await fetch(endpoint, {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${secret}` },
     body: JSON.stringify(payload),
