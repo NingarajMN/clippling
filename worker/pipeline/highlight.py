@@ -2,6 +2,7 @@
 
 import json
 import os
+import time
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -16,6 +17,8 @@ FALLBACK_MODELS = [
     "gemini-3.7-flash",
     "gemini-3.6-flash",
     "gemini-3.5-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-2.5-flash",
 ]
 
 
@@ -52,21 +55,30 @@ def _call_gemini(prompt: str) -> HighlightPlan:
     last_err: Exception | None = None
 
     for model_name in FALLBACK_MODELS:
-        try:
-            print(f"[highlight] Calling {model_name}...")
-            resp = client.models.generate_content(
-                model=model_name,
-                contents=prompt,
-                config=types.GenerateContentConfig(
-                    response_mime_type="application/json",
-                    response_schema=HighlightPlan,
-                    temperature=0.3,
-                ),
-            )
-            return HighlightPlan.model_validate_json(resp.text)
-        except (errors.ServerError, errors.ClientError) as exc:
-            print(f"[highlight] {model_name} failed ({exc}); trying next fallback...")
-            last_err = exc
+        for attempt in range(2):
+            try:
+                print(f"[highlight] Calling {model_name} (attempt {attempt + 1})...")
+                resp = client.models.generate_content(
+                    model=model_name,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(
+                        response_mime_type="application/json",
+                        response_schema=HighlightPlan,
+                        temperature=0.3,
+                    ),
+                )
+                return HighlightPlan.model_validate_json(resp.text)
+            except errors.ServerError as exc:
+                last_err = exc
+                if attempt == 0:
+                    print(f"[highlight] {model_name} 5xx ({exc}); retrying in 3s...")
+                    time.sleep(3)
+                else:
+                    print(f"[highlight] {model_name} still failing; trying next fallback...")
+            except errors.ClientError as exc:
+                print(f"[highlight] {model_name} client error ({exc}); trying next fallback...")
+                last_err = exc
+                break
 
     raise RuntimeError(f"All Gemini fallback models failed. Last error: {last_err}")
 

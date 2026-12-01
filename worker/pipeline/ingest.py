@@ -7,7 +7,9 @@ import subprocess
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import unquote, urlparse
 
+import httpx
 import yt_dlp
 
 
@@ -27,6 +29,28 @@ class IngestResult:
 
 def _is_url(value: str) -> bool:
     return bool(re.match(r"^https?://", value.strip(), re.IGNORECASE))
+
+
+def _is_direct_video_url(value: str) -> bool:
+    """True for direct MP4/MOV/WebM/MKV URLs or Supabase signed storage URLs."""
+    parsed = urlparse(value.strip())
+    path_lower = parsed.path.lower()
+    if "/storage/v1/object/" in path_lower:
+        return True
+    return path_lower.endswith((".mp4", ".mov", ".webm", ".mkv"))
+
+
+def _download_direct_video(url: str, dest: Path) -> str:
+    """Streams a direct video URL (e.g. Supabase signed upload URL) to disk."""
+    parsed = urlparse(url.strip())
+    stem = Path(unquote(parsed.path)).stem or "Uploaded Video"
+    with httpx.stream("GET", url.strip(), follow_redirects=True, timeout=300.0) as resp:
+        if resp.status_code >= 300:
+            raise RuntimeError(f"Direct video download failed ({resp.status_code})")
+        with dest.open("wb") as f:
+            for chunk in resp.iter_bytes(chunk_size=1024 * 1024):
+                f.write(chunk)
+    return stem
 
 
 def _run(cmd: list[str]) -> subprocess.CompletedProcess[str]:
@@ -69,18 +93,22 @@ def ingest_video(source: str, tmp_root: Path | str = "tmp", job_id: str | None =
     audio_path = job_dir / "audio.mp3"
 
     if _is_url(source):
-        print(f"[ingest] Downloading video via yt_dlp -> {video_path}")
-        ydl_opts = {
-            "format": "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/best[height<=1080][ext=mp4]/best",
-            "merge_output_format": "mp4",
-            "noplaylist": True,
-            "outtmpl": str(video_path),
-            "quiet": True,
-            "no_warnings": True,
-        }
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(source.strip(), download=True)
-            title = info.get("title", "YouTube Video")
+        if _is_direct_video_url(source):
+            print(f"[ingest] Downloading direct video via HTTP -> {video_path}")
+            title = _download_direct_video(source, video_path)
+        else:
+            print(f"[ingest] Downloading video via yt_dlp -> {video_path}")
+            ydl_opts = {
+                "format": "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/best[height<=1080][ext=mp4]/best",
+                "merge_output_format": "mp4",
+                "noplaylist": True,
+                "outtmpl": str(video_path),
+                "quiet": True,
+                "no_warnings": True,
+            }
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                info = ydl.extract_info(source.strip(), download=True)
+                title = info.get("title", "YouTube Video")
     else:
         src_path = Path(source).expanduser().resolve()
         if not src_path.exists():
