@@ -121,6 +121,26 @@ test("triggerWorker validates env vars, sends Bearer auth, and handles responses
     globalThis.fetch = (async () =>
       new Response(JSON.stringify({ accepted: false }), { status: 200 })) as typeof fetch;
     await assert.rejects(() => triggerWorker(payload), /Worker did not accept the job/);
+
+    // Streaming NDJSON mode: resolves immediately on accepted line and drains heartbeats in waitUntilDone
+    const encoder = new TextEncoder();
+    let drained = false;
+    globalThis.fetch = (async () =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(encoder.encode(JSON.stringify({ accepted: true, job_id: payload.job_id }) + "\n"));
+            controller.enqueue(encoder.encode(JSON.stringify({ heartbeat: true }) + "\n"));
+            controller.enqueue(encoder.encode(JSON.stringify({ completed: true }) + "\n"));
+            drained = true;
+            controller.close();
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/x-ndjson" } },
+      )) as typeof fetch;
+    const { waitUntilDone } = await triggerWorker({ ...payload, stream: true });
+    await waitUntilDone();
+    assert.equal(drained, true);
   } finally {
     globalThis.fetch = origFetch;
     if (origUrl === undefined) delete process.env.WORKER_URL;

@@ -64,6 +64,19 @@ class TestWorkerHttpApi(unittest.IsolatedAsyncioTestCase):
                     m_run.assert_called_once()
                     self.assertEqual(m_run.call_args.args[0].plan_tier, "pro")
 
+                # Streaming mode -> NDJSON accepted + completed lines while keeping request open
+                with patch("server._run_job") as m_stream_run:
+                    r_stream = await client.post(
+                        "/jobs",
+                        json={**payload, "job_id": "http_job_stream", "stream": True},
+                        headers={"Authorization": "Bearer api-test-secret"},
+                    )
+                    self.assertEqual(r_stream.status_code, 200)
+                    lines = [line for line in r_stream.text.strip().splitlines() if line]
+                    self.assertIn('"accepted": true', lines[0])
+                    self.assertIn('"completed": true', lines[-1])
+                    m_stream_run.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

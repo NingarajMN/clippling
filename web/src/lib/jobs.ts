@@ -68,14 +68,16 @@ type WorkerPayload = {
   num_clips: number;
   lang: string;
   plan_tier: string;
+  stream?: boolean;
 };
 
 /**
  * Triggers the internal worker service.
- * On Vercel Services, `WORKER_URL` is injected automatically via the service binding on `web`
- * (available at runtime in Route Handlers only; never set manually in Vercel project env vars).
+ * On Vercel Services, `WORKER_URL` is injected automatically via the service binding on `web`.
+ * When `payload.stream` is true, returns a `waitUntilDone` promise that drains the NDJSON
+ * heartbeat stream so Vercel keeps both functions active at full CPU until the job completes.
  */
-export async function triggerWorker(payload: WorkerPayload): Promise<void> {
+export async function triggerWorker(payload: WorkerPayload): Promise<{ waitUntilDone: () => Promise<void> }> {
   const workerBase = process.env.WORKER_URL?.trim();
   const secret = process.env.WORKER_SECRET;
   if (!workerBase || !secret) throw new Error("Worker is not configured (WORKER_URL / WORKER_SECRET).");
@@ -85,13 +87,44 @@ export async function triggerWorker(payload: WorkerPayload): Promise<void> {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${secret}` },
     body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(75_000),
+    signal: AbortSignal.timeout(payload.stream ? 295_000 : 75_000),
     cache: "no-store",
   });
   if (!res.ok) {
     const text = await res.text().catch(() => "");
     throw new Error(`Worker rejected job (${res.status}): ${text.slice(0, 200)}`);
   }
+
+  if (payload.stream && res.body) {
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    const first = await reader.read();
+    const firstLine = decoder.decode(first.value ?? new Uint8Array(), { stream: true }).split("\n")[0];
+    const parsed = (() => {
+      try {
+        return JSON.parse(firstLine) as { accepted?: boolean };
+      } catch {
+        return null;
+      }
+    })();
+    if (!parsed?.accepted) {
+      reader.cancel().catch(() => {});
+      throw new Error("Worker did not accept the job.");
+    }
+    return {
+      waitUntilDone: async () => {
+        try {
+          while (!(await reader.read()).done) {
+            // Drain heartbeats until the worker completes the job.
+          }
+        } catch {
+          // Worker updates Supabase directly; ignore stream read errors on teardown.
+        }
+      },
+    };
+  }
+
   const body = (await res.json().catch(() => null)) as { accepted?: boolean } | null;
   if (!body?.accepted) throw new Error("Worker did not accept the job.");
+  return { waitUntilDone: async () => {} };
 }

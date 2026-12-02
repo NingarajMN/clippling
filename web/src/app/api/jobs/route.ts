@@ -1,5 +1,7 @@
-import { NextResponse, type NextRequest } from "next/server";
+import { after, NextResponse, type NextRequest } from "next/server";
 import { getDashboardData, getOrCreateProfile, getUser } from "@/lib/data";
+
+export const maxDuration = 300;
 import { createAdminClient } from "@/lib/supabase/server";
 import {
   MAX_ACTIVE_JOBS,
@@ -107,16 +109,24 @@ export async function POST(request: NextRequest) {
   });
   if (insertError) return json({ error: `Could not create job: ${insertError.message}` }, 500);
 
-  // 5. Trigger worker. If it fails, mark the job failed so it doesn't hang in "queued".
+  // 5. Trigger worker. On Vercel, stream heartbeats inside `after()` so the serverless worker
+  //    container stays active at full CPU until the video job finishes (up to maxDuration).
+  const useStream = Boolean(process.env.VERCEL);
   try {
-    await triggerWorker({
+    const { waitUntilDone } = await triggerWorker({
       job_id: jobId,
       user_id: user.id,
       source_url: workerSourceUrl,
       num_clips: numClips,
       lang,
       plan_tier: profile.plan_tier,
+      ...(useStream ? { stream: true } : {}),
     });
+    if (useStream) {
+      after(async () => {
+        await waitUntilDone();
+      });
+    }
   } catch (err) {
     const message = (err as Error).message;
     await admin

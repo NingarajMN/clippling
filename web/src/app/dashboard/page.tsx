@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Suspense } from "react";
 import { redirect } from "next/navigation";
+import { connection } from "next/server";
 import { getDashboardData, getUser } from "@/lib/data";
 import { Dashboard } from "./dashboard";
 
@@ -16,6 +17,7 @@ export default function DashboardPage() {
 
 /** Reads the session (request-time data), so it streams in behind the Suspense boundary. */
 async function DashboardContent() {
+  await connection();
   const user = await getUser();
   if (!user) redirect("/login?next=/dashboard");
 

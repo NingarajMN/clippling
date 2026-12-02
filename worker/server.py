@@ -4,14 +4,16 @@ import json
 import math
 import os
 import shutil
+import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from dotenv import load_dotenv
 from fastapi import BackgroundTasks, FastAPI, Header, HTTPException
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from pipeline.captions import burn_captions
+from pipeline.captions import generate_ass
 from pipeline.cut import cut_clips
 from pipeline.db import deduct_job_credits, insert_clips, update_job
 from pipeline.highlight import pick_highlights
@@ -32,6 +34,7 @@ class JobRequest(BaseModel):
     num_clips: int = 5
     lang: str = "multi"
     plan_tier: str = "free"
+    stream: bool = False
 
 
 def _process_single_clip(
@@ -45,11 +48,12 @@ def _process_single_clip(
     words_json_path = Path(item["words_path"])
     out_dir = raw_mp4.parent
 
-    vertical_mp4 = out_dir / f"{raw_mp4.stem}_9x16.mp4"
     final_short = out_dir / raw_mp4.name.replace("clip_", "short_", 1)
+    ass_path = final_short.with_suffix(".ass")
 
-    reframe_to_vertical(raw_mp4, vertical_mp4)
-    burn_captions(vertical_mp4, words_json_path, final_short, watermark=watermark)
+    # Single-pass 9:16 face-tracking + ASS captions (+ optional free watermark) cuts encoding time in half
+    generate_ass(words_json_path, ass_path, watermark=watermark)
+    reframe_to_vertical(raw_mp4, final_short, ass_path=ass_path)
 
     object_key = f"{user_id}/{job_id}/{final_short.name}"
     video_url = upload_file_to_storage(final_short, object_key)
@@ -125,10 +129,32 @@ def enqueue_job(
     req: JobRequest,
     background_tasks: BackgroundTasks,
     authorization: str = Header(default=""),
-) -> dict:
+):
     expected = os.getenv("WORKER_SECRET", "")
     if expected and authorization != f"Bearer {expected}":
         raise HTTPException(status_code=401, detail="Unauthorized")
+
+    if req.stream:
+        # Keeps an HTTP stream open with heartbeats while _run_job runs so serverless
+        # containers (e.g. Vercel Services) stay active at full CPU until the job finishes.
+        def _stream_job():
+            yield json.dumps({"accepted": True, "job_id": req.job_id}) + "\n"
+            done_event = threading.Event()
+
+            def _target():
+                try:
+                    _run_job(req)
+                finally:
+                    done_event.set()
+
+            worker_thread = threading.Thread(target=_target, daemon=False)
+            worker_thread.start()
+            while not done_event.wait(timeout=5.0):
+                yield json.dumps({"heartbeat": True, "job_id": req.job_id}) + "\n"
+            worker_thread.join()
+            yield json.dumps({"completed": True, "job_id": req.job_id}) + "\n"
+
+        return StreamingResponse(_stream_job(), media_type="application/x-ndjson")
 
     background_tasks.add_task(_run_job, req)
     return {"accepted": True, "job_id": req.job_id}
