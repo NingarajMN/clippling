@@ -1,6 +1,8 @@
 ﻿from __future__ import annotations
 
+import base64
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -29,6 +31,32 @@ class IngestResult:
 
 def _is_url(value: str) -> bool:
     return bool(re.match(r"^https?://", value.strip(), re.IGNORECASE))
+
+
+def _prepare_cookie_file(job_dir: Path) -> tuple[Path | None, bool]:
+    """
+    Returns (cookie_path, should_delete) for yt-dlp's --cookies auth.
+    Supports YOUTUBE_COOKIES_B64 (base64-encoded Netscape cookies.txt)
+    or YOUTUBE_COOKIES_PATH (path to an existing cookies.txt file).
+    """
+    b64 = os.getenv("YOUTUBE_COOKIES_B64", "").strip()
+    if b64:
+        raw = base64.b64decode(b64)
+        cookie_path = job_dir / "yt_cookies.txt"
+        cookie_path.write_bytes(raw)
+        try:
+            os.chmod(cookie_path, 0o600)
+        except OSError:
+            pass
+        return cookie_path, True
+
+    path_env = os.getenv("YOUTUBE_COOKIES_PATH", "").strip()
+    if path_env:
+        p = Path(path_env).expanduser().resolve()
+        if p.exists():
+            return p, False
+
+    return None, False
 
 
 def _is_direct_video_url(value: str) -> bool:
@@ -98,17 +126,37 @@ def ingest_video(source: str, tmp_root: Path | str = "tmp", job_id: str | None =
             title = _download_direct_video(source, video_path)
         else:
             print(f"[ingest] Downloading video via yt_dlp -> {video_path}")
-            ydl_opts = {
-                "format": "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/best[height<=1080][ext=mp4]/best",
+            cookie_path, cleanup_cookie = _prepare_cookie_file(job_dir)
+            ydl_opts: dict = {
+                "format": "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[height<=720][ext=mp4]/best",
                 "merge_output_format": "mp4",
                 "noplaylist": True,
                 "outtmpl": str(video_path),
                 "quiet": True,
                 "no_warnings": True,
             }
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                info = ydl.extract_info(source.strip(), download=True)
-                title = info.get("title", "YouTube Video")
+            if cookie_path is not None:
+                ydl_opts["cookiefile"] = str(cookie_path)
+            try:
+                with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                    info = ydl.extract_info(source.strip(), download=True)
+                    title = info.get("title", "YouTube Video")
+            except yt_dlp.utils.DownloadError as exc:
+                msg = str(exc)
+                if "Sign in to confirm" in msg:
+                    if cookie_path is not None:
+                        raise RuntimeError(
+                            "YouTube rejected the configured cookies (they may have expired). "
+                            "Refresh YOUTUBE_COOKIES_B64 or upload the MP4 directly."
+                        ) from exc
+                    raise RuntimeError(
+                        "YouTube requires sign-in from cloud servers. "
+                        "Set YOUTUBE_COOKIES_B64 in Vercel env vars, or switch to the Upload MP4 tab."
+                    ) from exc
+                raise
+            finally:
+                if cleanup_cookie and cookie_path and cookie_path.exists():
+                    cookie_path.unlink(missing_ok=True)
     else:
         src_path = Path(source).expanduser().resolve()
         if not src_path.exists():

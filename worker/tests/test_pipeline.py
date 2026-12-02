@@ -16,6 +16,7 @@ from pipeline.ingest import (
     MIN_DURATION_SEC,
     _is_direct_video_url,
     _is_url,
+    _prepare_cookie_file,
     _probe_video,
     ingest_video,
 )
@@ -106,6 +107,52 @@ class TestIngest(unittest.TestCase):
         )
         self.assertTrue(_is_direct_video_url("https://cdn.example.com/clip.mov"))
         self.assertFalse(_is_direct_video_url("https://www.youtube.com/watch?v=dQw4w9WgXcQ"))
+
+    def test_prepare_cookie_file_decodes_b64_and_handles_unset(self):
+        import base64
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.dict(os.environ, {"YOUTUBE_COOKIES_B64": "", "YOUTUBE_COOKIES_PATH": ""}, clear=False):
+                path, cleanup = _prepare_cookie_file(Path(tmp))
+                self.assertIsNone(path)
+                self.assertFalse(cleanup)
+
+            sample = b"# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\tSID\ttest\n"
+            encoded = base64.b64encode(sample).decode("ascii")
+            with patch.dict(os.environ, {"YOUTUBE_COOKIES_B64": encoded}, clear=False):
+                path, cleanup = _prepare_cookie_file(Path(tmp))
+                self.assertIsNotNone(path)
+                self.assertTrue(cleanup)
+                self.assertEqual(path.read_bytes(), sample)
+
+    def test_ingest_video_youtube_signin_error_message(self):
+        import base64
+        import yt_dlp
+
+        sample = b"# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\tSID\ttest\n"
+        encoded = base64.b64encode(sample).decode("ascii")
+
+        def _fake_ydl(_opts):
+            cm = MagicMock()
+            ydl_inst = cm.__enter__.return_value
+            ydl_inst.extract_info.side_effect = yt_dlp.utils.DownloadError(
+                "ERROR: [youtube] abc: Sign in to confirm you’re not a bot"
+            )
+            return cm
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # Without cookies
+            with patch.dict(os.environ, {"YOUTUBE_COOKIES_B64": "", "YOUTUBE_COOKIES_PATH": ""}, clear=False):
+                with patch("pipeline.ingest.yt_dlp.YoutubeDL", side_effect=_fake_ydl):
+                    with self.assertRaisesRegex(RuntimeError, "Set YOUTUBE_COOKIES_B64 in Vercel env vars"):
+                        ingest_video("https://www.youtube.com/watch?v=abc", tmp_root=tmp, job_id="yt_no_cookie")
+
+            # With cookies: expired/rejected message AND temp cookie file cleaned up
+            with patch.dict(os.environ, {"YOUTUBE_COOKIES_B64": encoded}, clear=False):
+                with patch("pipeline.ingest.yt_dlp.YoutubeDL", side_effect=_fake_ydl):
+                    with self.assertRaisesRegex(RuntimeError, "YouTube rejected the configured cookies"):
+                        ingest_video("https://www.youtube.com/watch?v=abc", tmp_root=tmp, job_id="yt_with_cookie")
+                self.assertFalse((Path(tmp) / "yt_with_cookie" / "yt_cookies.txt").exists())
 
     def test_probe_video_requires_audio_track(self):
         dur_proc = MagicMock(returncode=0, stdout=json.dumps({"format": {"duration": "120.5"}}), stderr="")
