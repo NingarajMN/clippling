@@ -84,8 +84,9 @@ def _run_job(req: JobRequest) -> None:
         meta_by_title = {h["title"]: h for h in highlights}
         clip_rows: list[dict] = []
         watermark = req.plan_tier.strip().lower() == "free"
+        max_workers = max(1, int(os.getenv("CLIP_WORKERS", "1")))
 
-        with ThreadPoolExecutor(max_workers=3) as pool:
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
             futures = [
                 pool.submit(
                     _process_single_clip,

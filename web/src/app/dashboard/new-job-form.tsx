@@ -21,6 +21,7 @@ export function NewJobForm({
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const submittingRef = useRef(false);
   const [dragOver, setDragOver] = useState(false);
 
   const busy = phase !== null;
@@ -39,8 +40,11 @@ export function NewJobForm({
 
   async function onSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    if (submittingRef.current) return;
+    submittingRef.current = true;
     setError(null);
     setSuccess(null);
+    setPhase("submitting");
     try {
       if (tab === "youtube") {
         await createJob({ source_type: "youtube", source_url: url });
@@ -57,6 +61,7 @@ export function NewJobForm({
     } catch (err) {
       setError((err as Error).message);
     } finally {
+      submittingRef.current = false;
       setPhase(null);
       setProgress(0);
     }

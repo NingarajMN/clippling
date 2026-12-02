@@ -59,6 +59,7 @@ def reframe_to_vertical(
     ffmpeg_cmd = [
         "ffmpeg",
         "-y",
+        "-loglevel", "error",
         "-f", "rawvideo",
         "-vcodec", "rawvideo",
         "-pix_fmt", "bgr24",
@@ -69,8 +70,9 @@ def reframe_to_vertical(
         "-map", "0:v:0",
         "-map", "1:a:0?",
         "-c:v", "libx264",
-        "-preset", "fast",
-        "-crf", "20",
+        "-preset", "veryfast",
+        "-crf", "22",
+        "-threads", "2",
         "-pix_fmt", "yuv420p",
         "-c:a", "aac",
         "-b:a", "128k",
@@ -89,6 +91,7 @@ def reframe_to_vertical(
     target_cx = src_w / 2.0
     smooth_cx = src_w / 2.0
     frame_idx = 0
+    broken_pipe = False
 
     try:
         while True:
@@ -110,18 +113,25 @@ def reframe_to_vertical(
             cropped = frame[y1 : y1 + crop_h, x1 : x1 + crop_w]
             resized = cv2.resize(cropped, (OUT_W, OUT_H), interpolation=cv2.INTER_LINEAR)
             if proc.stdin:
-                proc.stdin.write(resized.tobytes())
+                try:
+                    proc.stdin.write(resized.tobytes())
+                except BrokenPipeError:
+                    broken_pipe = True
+                    break
 
             frame_idx += 1
     finally:
         cap.release()
         if proc.stdin:
-            proc.stdin.close()
+            try:
+                proc.stdin.close()
+            except BrokenPipeError:
+                pass
 
     stderr = proc.stderr.read().decode("utf-8", errors="ignore") if proc.stderr else ""
     retcode = proc.wait()
-    if retcode != 0:
-        raise RuntimeError(f"FFmpeg reframe failed:\n{stderr}")
+    if retcode != 0 or broken_pipe:
+        raise RuntimeError(f"FFmpeg reframe failed (code {retcode}):\n{stderr.strip() or 'process exited early'}")
 
     print(f"[reframe] Saved 9:16 vertical clip -> {output_mp4}")
     return output_mp4
