@@ -7,3 +7,5 @@ worker/output/
 *.mp4
 *.mp3
 *.wav
+.vercel
+.env*

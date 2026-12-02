@@ -1,0 +1,12 @@
+worker/.venv
+worker/tmp
+worker/output
+worker/__pycache__
+web/node_modules
+web/.next
+.env
+.env.local
+.env*.local
+*.mp4
+*.mp3
+*.wav
