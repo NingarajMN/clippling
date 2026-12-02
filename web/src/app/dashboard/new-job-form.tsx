@@ -15,7 +15,7 @@ export function NewJobForm({
   const [tab, setTab] = useState<Tab>("youtube");
   const [url, setUrl] = useState("");
   const [file, setFile] = useState<File | null>(null);
-  const [numClips, setNumClips] = useState(5);
+  const [numClips, setNumClips] = useState(3);
   const [phase, setPhase] = useState<null | "uploading" | "submitting">(null);
   const [progress, setProgress] = useState(0);
   const [error, setError] = useState<string | null>(null);

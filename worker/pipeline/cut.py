@@ -40,24 +40,38 @@ def cut_clips(job_dir: Path | str, out_root: Path | str = "output") -> list[dict
         clip_mp4 = out_dir / f"{stem}.mp4"
         clip_words_json = out_dir / f"{stem}_words.json"
 
-        print(f"[cut] Rendering #{idx}: {clip['title']} ({start_sec}s -> {end_sec}s)...")
-        cmd = [
+        print(f"[cut] Extracting #{idx}: {clip['title']} ({start_sec}s -> {end_sec}s)...")
+        # Stream-copy first (<0.2s per clip instead of re-encoding twice before reframe.py)
+        copy_cmd = [
             "ffmpeg",
             "-y",
+            "-loglevel", "error",
             "-ss", f"{start_sec:.2f}",
             "-i", str(video_path),
             "-t", f"{duration:.2f}",
-            "-c:v", "libx264",
-            "-preset", "fast",
-            "-crf", "20",
-            "-c:a", "aac",
-            "-b:a", "128k",
-            "-movflags", "+faststart",
+            "-c", "copy",
+            "-avoid_negative_ts", "make_zero",
             str(clip_mp4),
         ]
-        proc = subprocess.run(cmd, capture_output=True, text=True)
-        if proc.returncode != 0:
-            raise RuntimeError(f"FFmpeg failed on clip #{idx}:\n{proc.stderr.strip()}")
+        proc = subprocess.run(copy_cmd, capture_output=True, text=True)
+        if proc.returncode != 0 or not clip_mp4.exists() or clip_mp4.stat().st_size == 0:
+            fallback_cmd = [
+                "ffmpeg",
+                "-y",
+                "-loglevel", "error",
+                "-ss", f"{start_sec:.2f}",
+                "-i", str(video_path),
+                "-t", f"{duration:.2f}",
+                "-c:v", "libx264",
+                "-preset", "ultrafast",
+                "-crf", "23",
+                "-c:a", "aac",
+                "-b:a", "128k",
+                str(clip_mp4),
+            ]
+            proc = subprocess.run(fallback_cmd, capture_output=True, text=True)
+            if proc.returncode != 0:
+                raise RuntimeError(f"FFmpeg failed on clip #{idx}:\n{proc.stderr.strip()}")
 
         clip_words = [
             {

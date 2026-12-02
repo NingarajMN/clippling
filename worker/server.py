@@ -5,6 +5,7 @@ import math
 import os
 import shutil
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
@@ -75,6 +76,8 @@ def _process_single_clip(
 def _run_job(req: JobRequest) -> None:
     tmp_dir = Path("tmp") / req.job_id
     out_dir = Path("output") / req.job_id
+    started_at = time.monotonic()
+    soft_budget_sec = float(os.getenv("JOB_SOFT_BUDGET_SEC", "255")) if req.stream else float("inf")
     try:
         update_job(req.job_id, {"status": "processing"})
 
@@ -86,26 +89,41 @@ def _run_job(req: JobRequest) -> None:
         cut_items = cut_clips(ingest.job_dir)
 
         meta_by_title = {h["title"]: h for h in highlights}
-        clip_rows: list[dict] = []
+        completed_count = 0
         watermark = req.plan_tier.strip().lower() == "free"
         max_workers = max(1, int(os.getenv("CLIP_WORKERS", "1")))
 
-        with ThreadPoolExecutor(max_workers=max_workers) as pool:
-            futures = [
-                pool.submit(
-                    _process_single_clip,
+        if max_workers == 1:
+            for item in cut_items:
+                if completed_count > 0 and (time.monotonic() - started_at) >= soft_budget_sec:
+                    print(f"[server] Soft time budget reached after {completed_count} clips; finalizing job {req.job_id}")
+                    break
+                row = _process_single_clip(
                     req.job_id,
                     req.user_id,
                     item,
                     meta_by_title.get(item["title"], {}),
                     watermark,
                 )
-                for item in cut_items
-            ]
-            for fut in as_completed(futures):
-                clip_rows.append(fut.result())
+                insert_clips([row])
+                completed_count += 1
+        else:
+            with ThreadPoolExecutor(max_workers=max_workers) as pool:
+                futures = [
+                    pool.submit(
+                        _process_single_clip,
+                        req.job_id,
+                        req.user_id,
+                        item,
+                        meta_by_title.get(item["title"], {}),
+                        watermark,
+                    )
+                    for item in cut_items
+                ]
+                for fut in as_completed(futures):
+                    insert_clips([fut.result()])
+                    completed_count += 1
 
-        insert_clips(clip_rows)
         minutes_used = max(1, math.ceil(ingest.duration_sec / 60.0))
         deduct_job_credits(req.user_id, req.job_id, minutes_used)
         update_job(req.job_id, {"status": "done"})

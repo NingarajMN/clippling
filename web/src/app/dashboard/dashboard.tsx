@@ -44,7 +44,7 @@ export function Dashboard({ initialData, email }: { initialData: DashboardData; 
   const clips = useMemo(
     () =>
       data.jobs
-        .filter((j) => j.status === "done")
+        .filter((j) => j.clips.length > 0)
         .flatMap((j) => j.clips.map((c) => ({ ...c, jobTitle: j.title }))),
     [data.jobs],
   );

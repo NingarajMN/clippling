@@ -7,8 +7,8 @@ import cv2
 import numpy as np
 
 
-OUT_W = 1080
-OUT_H = 1920
+OUT_W = 720
+OUT_H = 1280
 
 
 def _detect_face_center_x(frame_bgr: np.ndarray, cascade: cv2.CascadeClassifier) -> float | None:
@@ -84,7 +84,7 @@ def reframe_to_vertical(
         ffmpeg_cmd.extend(["-vf", f"ass={ass_file.name}"])
     ffmpeg_cmd.extend([
         "-c:v", "libx264",
-        "-preset", "superfast",
+        "-preset", "ultrafast",
         "-crf", "23",
         "-threads", "2",
         "-pix_fmt", "yuv420p",
