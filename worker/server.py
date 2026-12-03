@@ -35,6 +35,7 @@ class JobRequest(BaseModel):
     num_clips: int = 5
     lang: str = "multi"
     plan_tier: str = "free"
+    caption_style: str = "classic"
     stream: bool = False
 
 
@@ -44,6 +45,7 @@ def _process_single_clip(
     item: dict,
     meta: dict,
     watermark: bool = False,
+    caption_style: str = "classic",
 ) -> dict:
     raw_mp4 = Path(item["video_path"])
     words_json_path = Path(item["words_path"])
@@ -53,7 +55,7 @@ def _process_single_clip(
     ass_path = final_short.with_suffix(".ass")
 
     # Single-pass 9:16 face-tracking + ASS captions (+ optional free watermark) cuts encoding time in half
-    generate_ass(words_json_path, ass_path, watermark=watermark)
+    generate_ass(words_json_path, ass_path, watermark=watermark, style=caption_style)
     reframe_to_vertical(raw_mp4, final_short, ass_path=ass_path)
 
     object_key = f"{user_id}/{job_id}/{final_short.name}"
@@ -104,6 +106,7 @@ def _run_job(req: JobRequest) -> None:
                     item,
                     meta_by_title.get(item["title"], {}),
                     watermark,
+                    req.caption_style,
                 )
                 insert_clips([row])
                 completed_count += 1
@@ -117,6 +120,7 @@ def _run_job(req: JobRequest) -> None:
                         item,
                         meta_by_title.get(item["title"], {}),
                         watermark,
+                        req.caption_style,
                     )
                     for item in cut_items
                 ]

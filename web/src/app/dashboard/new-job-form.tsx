@@ -16,6 +16,7 @@ export function NewJobForm({
   const [url, setUrl] = useState("");
   const [file, setFile] = useState<File | null>(null);
   const [numClips, setNumClips] = useState(3);
+  const [captionStyle, setCaptionStyle] = useState<"classic" | "clean" | "neon">("classic");
   const [phase, setPhase] = useState<null | "uploading" | "submitting">(null);
   const [progress, setProgress] = useState(0);
   const [error, setError] = useState<string | null>(null);
@@ -31,7 +32,7 @@ export function NewJobForm({
     const res = await fetch("/api/jobs", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ...body, num_clips: numClips }),
+      body: JSON.stringify({ ...body, num_clips: numClips, caption_style: captionStyle }),
     });
     const data = (await res.json().catch(() => ({}))) as { error?: string; job_id?: string };
     if (!res.ok) throw new Error(data.error ?? `Request failed (${res.status})`);
@@ -171,7 +172,26 @@ export function NewJobForm({
           )}
         </div>
 
-        <div className="flex gap-3">
+        <div className="flex flex-wrap gap-3">
+          <label className="flex h-12 items-center gap-2 rounded-xl border border-white/10 bg-zinc-950 px-3 text-sm text-zinc-400">
+            Style
+            <select
+              value={captionStyle}
+              onChange={(e) => setCaptionStyle(e.target.value as "classic" | "clean" | "neon")}
+              disabled={busy}
+              className="bg-transparent text-white outline-none"
+            >
+              <option value="classic" className="bg-zinc-900">
+                Yellow Pop
+              </option>
+              <option value="clean" className="bg-zinc-900">
+                Clean Cyan
+              </option>
+              <option value="neon" className="bg-zinc-900">
+                Neon Violet
+              </option>
+            </select>
+          </label>
           <label className="flex h-12 items-center gap-2 rounded-xl border border-white/10 bg-zinc-950 px-3 text-sm text-zinc-400">
             Clips
             <select

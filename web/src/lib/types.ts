@@ -1,5 +1,13 @@
 export type JobStatus = "queued" | "processing" | "done" | "failed";
 export type SourceType = "youtube" | "upload";
+export type CaptionStyle = "classic" | "clean" | "neon";
+
+export type CreditLedgerEntry = {
+  id: string;
+  delta_minutes: number;
+  reason: string;
+  created_at: string;
+};
 
 export type Profile = {
   id: string;
@@ -37,6 +45,7 @@ export type Job = {
 export type DashboardData = {
   profile: Profile;
   jobs: Job[];
+  ledger?: CreditLedgerEntry[];
 };
 
 export const ACTIVE_STATUSES: JobStatus[] = ["queued", "processing"];

@@ -1,7 +1,7 @@
 import "server-only";
 import type { SupabaseClient, User } from "@supabase/supabase-js";
 import { createAdminClient, createClient } from "@/lib/supabase/server";
-import type { DashboardData, Job, Profile } from "@/lib/types";
+import type { CreditLedgerEntry, DashboardData, Job, Profile } from "@/lib/types";
 
 const FREE_TIER_CREDITS = 30;
 
@@ -52,7 +52,7 @@ export async function getOrCreateProfile(
 /** Profile + recent jobs (with clips) for the signed-in user (enforced by RLS). */
 export async function getDashboardData(user: Pick<User, "id" | "email">): Promise<DashboardData> {
   const supabase = await createClient();
-  const [profileRes, jobsRes] = await Promise.all([
+  const [profileRes, jobsRes, ledgerRes] = await Promise.all([
     supabase
       .from("profiles")
       .select("id, email, plan_tier, credits_remaining")
@@ -67,6 +67,12 @@ export async function getDashboardData(user: Pick<User, "id" | "email">): Promis
       .eq("user_id", user.id)
       .order("created_at", { ascending: false })
       .limit(30),
+    supabase
+      .from("credit_ledger")
+      .select("id, delta_minutes, reason, created_at")
+      .eq("user_id", user.id)
+      .order("created_at", { ascending: false })
+      .limit(25),
   ]);
   if (profileRes.error) throw new Error(`Failed to load profile: ${profileRes.error.message}`);
   if (jobsRes.error) throw new Error(`Failed to load jobs: ${jobsRes.error.message}`);
@@ -81,5 +87,7 @@ export async function getDashboardData(user: Pick<User, "id" | "email">): Promis
     ),
   }));
 
-  return { profile, jobs };
+  const ledger = ledgerRes.error ? [] : ((ledgerRes.data ?? []) as CreditLedgerEntry[]);
+
+  return { profile, jobs, ledger };
 }

@@ -48,14 +48,23 @@ def _group_words(words: list[dict], max_words: int = 3, max_gap: float = 0.45) -
     return groups
 
 
+CAPTION_STYLES: dict[str, str] = {
+    "classic": "&H0000FFFF&",  # Yellow Pop (BGR)
+    "clean": "&H00FFFF00&",    # Crisp Cyan (BGR)
+    "neon": "&H00F65C8B&",     # Neon Violet (#8B5CF6 in BGR)
+}
+
+
 def generate_ass(
     words_json: Path | str,
     ass_path: Path | str,
     watermark: bool = False,
+    style: str = "classic",
 ) -> Path:
     words_json = Path(words_json)
     ass_path = Path(ass_path)
     words = json.loads(words_json.read_text(encoding="utf-8"))
+    highlight_color = CAPTION_STYLES.get(style.strip().lower(), CAPTION_STYLES["classic"])
 
     groups = _group_words(words)
     events: list[str] = []
@@ -80,8 +89,7 @@ def generate_ass(
                 # Escape ASS braces if any
                 txt = txt.replace("{", "(").replace("}", ")")
                 if idx == active_idx:
-                    # Bright yellow highlight (&H0000FFFF& in BGR)
-                    parts.append(r"{\c&H0000FFFF&}" + txt + r"{\c&H00FFFFFF&}")
+                    parts.append(r"{\c" + highlight_color + "}" + txt + r"{\c&H00FFFFFF&}")
                 else:
                     parts.append(txt)
 

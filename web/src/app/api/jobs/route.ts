@@ -33,6 +33,7 @@ type CreateJobBody = {
   title?: string;
   num_clips?: number;
   lang?: string;
+  caption_style?: string;
 };
 
 export async function POST(request: NextRequest) {
@@ -68,6 +69,8 @@ export async function POST(request: NextRequest) {
   // 3. Resolve the source.
   const numClips = Math.min(Math.max(Math.round(Number(body.num_clips) || 5), 1), 10);
   const lang = typeof body.lang === "string" && /^[a-z-]{2,8}$/i.test(body.lang) ? body.lang : "multi";
+  const captionStyle: "classic" | "clean" | "neon" =
+    body.caption_style === "clean" || body.caption_style === "neon" ? body.caption_style : "classic";
 
   let sourceType: "youtube" | "upload";
   let storedSourceUrl: string; // what we persist in jobs.source_url
@@ -120,6 +123,7 @@ export async function POST(request: NextRequest) {
       num_clips: numClips,
       lang,
       plan_tier: profile.plan_tier,
+      caption_style: captionStyle,
       ...(useStream ? { stream: true } : {}),
     });
     if (useStream) {

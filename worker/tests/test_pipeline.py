@@ -69,8 +69,10 @@ class TestCaptions(unittest.TestCase):
             self.assertNotIn("Watermark,,0,0,0,,clippling", content)
 
             wm_path = Path(tmp) / "out_wm.ass"
-            generate_ass(words_path, wm_path, watermark=True)
-            self.assertIn("Watermark,,0,0,0,,clippling", wm_path.read_text(encoding="utf-8"))
+            generate_ass(words_path, wm_path, watermark=True, style="neon")
+            wm_content = wm_path.read_text(encoding="utf-8")
+            self.assertIn("Watermark,,0,0,0,,clippling", wm_content)
+            self.assertIn("&H00F65C8B&", wm_content)
 
 
 class TestCutAndHighlight(unittest.TestCase):

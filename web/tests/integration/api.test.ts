@@ -91,6 +91,16 @@ function withMockFetch(state: MockState, fn: () => Promise<void>) {
         );
       }
 
+      // Supabase PostgREST: credit_ledger
+      if (url.includes("/rest/v1/credit_ledger")) {
+        return new Response(
+          JSON.stringify([
+            { id: "led-1", delta_minutes: -5, reason: "job_usage", created_at: new Date().toISOString() },
+          ]),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
       // Supabase PostgREST: jobs
       if (url.includes("/rest/v1/jobs")) {
         if (method === "HEAD") {
@@ -239,6 +249,7 @@ test("POST /api/jobs creates queued YouTube job and triggers worker with clamped
         source_url: "https://youtu.be/dQw4w9WgXcQ?t=10",
         num_clips: 99,
         lang: "en",
+        caption_style: "neon",
       }),
     );
     assert.equal(res.status, 201);
@@ -251,6 +262,7 @@ test("POST /api/jobs creates queued YouTube job and triggers worker with clamped
     assert.equal(state.workerPayloads[0].num_clips, 10);
     assert.equal(state.workerPayloads[0].lang, "en");
     assert.equal(state.workerPayloads[0].plan_tier, "free");
+    assert.equal(state.workerPayloads[0].caption_style, "neon");
   })();
 });
 

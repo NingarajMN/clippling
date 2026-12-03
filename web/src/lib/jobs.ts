@@ -68,6 +68,7 @@ type WorkerPayload = {
   num_clips: number;
   lang: string;
   plan_tier: string;
+  caption_style?: "classic" | "clean" | "neon";
   stream?: boolean;
 };
 

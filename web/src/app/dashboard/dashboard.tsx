@@ -9,6 +9,7 @@ import { NewJobForm } from "./new-job-form";
 import { JobList } from "./job-list";
 import { ShortsGallery } from "./shorts-gallery";
 import { UpgradeModal } from "./upgrade-modal";
+import { CreditHistoryModal } from "./credit-history-modal";
 
 const POLL_MS = 4000;
 
@@ -32,6 +33,7 @@ export function Dashboard({ initialData, email }: { initialData: DashboardData; 
   const [data, setData] = useState(initialData);
   const [initialBilling] = useState(readInitialBillingParams);
   const [showUpgrade, setShowUpgrade] = useState(() => Boolean(initialBilling.plan));
+  const [showHistory, setShowHistory] = useState(false);
   const [upgradeProvider] = useState<"dodo" | "razorpay">(initialBilling.provider);
   const [upgradePlan] = useState<"creator" | "pro" | "agency" | undefined>(initialBilling.plan);
   const [upgradeNotice, setUpgradeNotice] = useState<string | null>(() =>
@@ -97,15 +99,17 @@ export function Dashboard({ initialData, email }: { initialData: DashboardData; 
             Clippling
           </Link>
           <div className="flex items-center gap-3 text-sm">
-            <span
-              className={`flex items-center gap-1.5 rounded-full px-3 py-1 font-medium ${
+            <button
+              type="button"
+              onClick={() => setShowHistory(true)}
+              className={`flex items-center gap-1.5 rounded-full px-3 py-1 font-medium transition hover:opacity-90 ${
                 outOfCredits ? "bg-red-500/15 text-red-300" : "bg-violet-500/15 text-violet-200"
               }`}
-              title="Minutes of source video you can still process"
+              title="Click to view credit & billing history"
             >
               <Clock className="size-3.5" />
               {profile.credits_remaining} min left
-            </span>
+            </button>
             <span className="hidden rounded-full border border-white/10 px-2.5 py-1 text-xs capitalize text-zinc-400 sm:inline">
               {profile.plan_tier}
             </span>
@@ -186,6 +190,15 @@ export function Dashboard({ initialData, email }: { initialData: DashboardData; 
           initialProvider={upgradeProvider}
           highlightedTier={upgradePlan}
           onClose={() => setShowUpgrade(false)}
+        />
+      )}
+
+      {showHistory && (
+        <CreditHistoryModal
+          profile={profile}
+          ledger={data.ledger ?? []}
+          onClose={() => setShowHistory(false)}
+          onUpgrade={() => setShowUpgrade(true)}
         />
       )}
     </div>

@@ -1,6 +1,7 @@
 "use client";
 
-import { Download, Flame, Film } from "lucide-react";
+import { useState } from "react";
+import { Check, Copy, Download, Flame, Film } from "lucide-react";
 import type { Clip } from "@/lib/types";
 
 type GalleryClip = Clip & { jobTitle: string | null };
@@ -25,6 +26,19 @@ function downloadUrl(clip: GalleryClip) {
 }
 
 export function ShortsGallery({ clips }: { clips: GalleryClip[] }) {
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  async function copyDetails(clip: GalleryClip) {
+    const text = [clip.title, clip.hook_reason].filter(Boolean).join("\n\n");
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedId(clip.id);
+      setTimeout(() => setCopiedId((prev) => (prev === clip.id ? null : prev)), 2000);
+    } catch {
+      // Clipboard blocked in non-HTTPS contexts
+    }
+  }
+
   if (clips.length === 0) {
     return (
       <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-white/10 py-16 text-center">
@@ -75,19 +89,34 @@ export function ShortsGallery({ clips }: { clips: GalleryClip[] }) {
                 {clip.hook_reason}
               </p>
             )}
-            <div className="mt-auto flex items-center justify-between pt-1">
+            <div className="mt-auto flex items-center justify-between gap-2 pt-1">
               <span className="text-xs text-zinc-500">
                 {clip.duration_sec ? `${Math.round(clip.duration_sec)}s` : ""}
               </span>
-              {clip.video_url && (
-                <a
-                  href={downloadUrl(clip)}
-                  className="flex items-center gap-1.5 rounded-lg bg-white/10 px-2.5 py-1.5 text-xs font-medium transition hover:bg-white/20"
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => void copyDetails(clip)}
+                  title="Copy title and hook"
+                  className="flex items-center gap-1 rounded-lg border border-white/10 px-2 py-1.5 text-xs text-zinc-300 transition hover:bg-white/10 hover:text-white"
                 >
-                  <Download className="size-3.5" />
-                  Download
-                </a>
-              )}
+                  {copiedId === clip.id ? (
+                    <Check className="size-3.5 text-emerald-400" />
+                  ) : (
+                    <Copy className="size-3.5" />
+                  )}
+                  {copiedId === clip.id ? "Copied" : "Copy"}
+                </button>
+                {clip.video_url && (
+                  <a
+                    href={downloadUrl(clip)}
+                    className="flex items-center gap-1.5 rounded-lg bg-white/10 px-2.5 py-1.5 text-xs font-medium transition hover:bg-white/20"
+                  >
+                    <Download className="size-3.5" />
+                    Download
+                  </a>
+                )}
+              </div>
             </div>
           </div>
         </article>
