@@ -12,10 +12,33 @@ import { UpgradeModal } from "./upgrade-modal";
 
 const POLL_MS = 4000;
 
+function readInitialBillingParams(): {
+  plan?: "creator" | "pro" | "agency";
+  provider: "dodo" | "razorpay";
+  upgraded?: string;
+} {
+  if (typeof window === "undefined") return { provider: "dodo" };
+  const params = new URLSearchParams(window.location.search);
+  const rawPlan = params.get("plan");
+  const plan =
+    rawPlan === "creator" || rawPlan === "pro" || rawPlan === "agency" ? rawPlan : undefined;
+  const provider = params.get("provider") === "razorpay" ? "razorpay" : "dodo";
+  const upgraded = params.get("upgraded") ?? undefined;
+  return { plan, provider, upgraded };
+}
+
 export function Dashboard({ initialData, email }: { initialData: DashboardData; email: string }) {
   const router = useRouter();
   const [data, setData] = useState(initialData);
-  const [showUpgrade, setShowUpgrade] = useState(false);
+  const [initialBilling] = useState(readInitialBillingParams);
+  const [showUpgrade, setShowUpgrade] = useState(() => Boolean(initialBilling.plan));
+  const [upgradeProvider] = useState<"dodo" | "razorpay">(initialBilling.provider);
+  const [upgradePlan] = useState<"creator" | "pro" | "agency" | undefined>(initialBilling.plan);
+  const [upgradeNotice, setUpgradeNotice] = useState<string | null>(() =>
+    initialBilling.upgraded
+      ? `Thanks for upgrading to ${initialBilling.upgraded}! Your plan and minutes will refresh automatically once payment confirms.`
+      : null,
+  );
 
   const refresh = useCallback(async () => {
     try {
@@ -29,6 +52,17 @@ export function Dashboard({ initialData, email }: { initialData: DashboardData; 
       // Transient network error: the next tick retries.
     }
   }, [router]);
+
+  // Clean ?plan / ?upgraded query params from the URL and refresh credits shortly after checkout return.
+  useEffect(() => {
+    if (!initialBilling.plan && !initialBilling.upgraded) return;
+    router.replace("/dashboard");
+    if (!initialBilling.upgraded) return;
+    const id = setTimeout(() => {
+      void refresh();
+    }, 1500);
+    return () => clearTimeout(id);
+  }, [initialBilling.plan, initialBilling.upgraded, refresh, router]);
 
   const hasActiveJobs = data.jobs.some((j) => ACTIVE_STATUSES.includes(j.status));
 
@@ -98,6 +132,21 @@ export function Dashboard({ initialData, email }: { initialData: DashboardData; 
       </header>
 
       <main className="mx-auto w-full max-w-6xl flex-1 space-y-10 px-4 py-8">
+        {upgradeNotice && (
+          <div
+            role="status"
+            className="flex items-center justify-between gap-4 rounded-xl border border-emerald-500/20 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-200"
+          >
+            <span>{upgradeNotice}</span>
+            <button
+              type="button"
+              onClick={() => setUpgradeNotice(null)}
+              className="text-xs text-emerald-300/80 hover:text-white"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
         <section>
           <h1 className="text-2xl font-semibold tracking-tight">Create Shorts</h1>
           <p className="mt-1 text-sm text-zinc-400">
@@ -132,7 +181,12 @@ export function Dashboard({ initialData, email }: { initialData: DashboardData; 
       </main>
 
       {showUpgrade && (
-        <UpgradeModal currentTier={profile.plan_tier} onClose={() => setShowUpgrade(false)} />
+        <UpgradeModal
+          currentTier={profile.plan_tier}
+          initialProvider={upgradeProvider}
+          highlightedTier={upgradePlan}
+          onClose={() => setShowUpgrade(false)}
+        />
       )}
     </div>
   );

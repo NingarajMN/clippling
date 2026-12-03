@@ -21,12 +21,16 @@ const PLANS: {
 
 export function UpgradeModal({
   currentTier,
+  initialProvider = "dodo",
+  highlightedTier,
   onClose,
 }: {
   currentTier: string;
+  initialProvider?: Provider;
+  highlightedTier?: PaidTier;
   onClose: () => void;
 }) {
-  const [provider, setProvider] = useState<Provider>("dodo");
+  const [provider, setProvider] = useState<Provider>(initialProvider);
   const [busyTier, setBusyTier] = useState<PaidTier | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -109,19 +113,26 @@ export function UpgradeModal({
         <div className="mt-5 grid gap-3 sm:grid-cols-3">
           {PLANS.map((p) => {
             const isCurrent = currentTier === p.tier;
+            const isHighlighted = highlightedTier ? highlightedTier === p.tier : Boolean(p.featured);
             return (
               <div
                 key={p.tier}
                 className={`flex flex-col rounded-xl border p-4 ${
-                  p.featured ? "border-violet-500/60 bg-violet-950/30" : "border-white/10 bg-zinc-950/60"
+                  isHighlighted ? "border-violet-500/60 bg-violet-950/30" : "border-white/10 bg-zinc-950/60"
                 }`}
               >
                 <div className="flex items-center justify-between">
                   <h3 className="font-semibold">{p.name}</h3>
-                  {p.featured && (
+                  {highlightedTier === p.tier ? (
                     <span className="rounded-full bg-violet-600 px-2 py-0.5 text-[10px] font-semibold">
-                      Popular
+                      Selected
                     </span>
+                  ) : (
+                    p.featured && (
+                      <span className="rounded-full bg-violet-600 px-2 py-0.5 text-[10px] font-semibold">
+                        Popular
+                      </span>
+                    )
                   )}
                 </div>
                 <p className="mt-3 text-2xl font-bold">

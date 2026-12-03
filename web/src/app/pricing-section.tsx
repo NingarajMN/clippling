@@ -2,9 +2,11 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { Check } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { Check, Loader2 } from "lucide-react";
 
 type Currency = "USD" | "INR";
+type PaidTier = "creator" | "pro" | "agency";
 
 const TIERS = [
   {
@@ -82,7 +84,39 @@ const TIERS = [
 ] as const;
 
 export function PricingSection() {
+  const router = useRouter();
   const [currency, setCurrency] = useState<Currency>("USD");
+  const [busyTier, setBusyTier] = useState<PaidTier | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  async function handlePaidClick(tier: PaidTier) {
+    const provider = currency === "USD" ? "dodo" : "razorpay";
+    setError(null);
+    setBusyTier(tier);
+    try {
+      const res = await fetch("/api/billing/checkout", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ plan: tier, provider }),
+      });
+      if (res.status === 401) {
+        const next = `/dashboard?plan=${tier}&provider=${provider}`;
+        router.push(`/login?next=${encodeURIComponent(next)}`);
+        return;
+      }
+      const data = (await res.json().catch(() => ({}))) as {
+        checkout_url?: string;
+        error?: string;
+      };
+      if (!res.ok || !data.checkout_url) {
+        throw new Error(data.error ?? `Checkout failed (${res.status})`);
+      }
+      window.location.assign(data.checkout_url);
+    } catch (err) {
+      setError((err as Error).message);
+      setBusyTier(null);
+    }
+  }
 
   return (
     <section id="pricing" className="mx-auto w-full max-w-6xl px-4 py-20">
@@ -157,20 +191,41 @@ export function PricingSection() {
                 ))}
               </ul>
 
-              <Link
-                href={`/login?next=${encodeURIComponent(`/dashboard?plan=${tier.id}`)}`}
-                className={`mt-6 flex items-center justify-center rounded-xl px-4 py-2.5 text-sm font-medium transition ${
-                  tier.featured
-                    ? "bg-violet-600 text-white hover:bg-violet-500"
-                    : "border border-white/15 bg-white/5 text-white hover:bg-white/10"
-                }`}
-              >
-                {tier.cta}
-              </Link>
+              {tier.id === "free" ? (
+                <Link
+                  href="/login?next=%2Fdashboard"
+                  className="mt-6 flex items-center justify-center rounded-xl border border-white/15 bg-white/5 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-white/10"
+                >
+                  {tier.cta}
+                </Link>
+              ) : (
+                <button
+                  type="button"
+                  disabled={busyTier !== null}
+                  onClick={() => handlePaidClick(tier.id)}
+                  className={`mt-6 flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-medium transition disabled:cursor-not-allowed disabled:opacity-60 ${
+                    tier.featured
+                      ? "bg-violet-600 text-white hover:bg-violet-500"
+                      : "border border-white/15 bg-white/5 text-white hover:bg-white/10"
+                  }`}
+                >
+                  {busyTier === tier.id && <Loader2 className="size-4 animate-spin" />}
+                  {busyTier === tier.id ? "Redirecting…" : tier.cta}
+                </button>
+              )}
             </div>
           );
         })}
       </div>
+
+      {error && (
+        <p
+          role="alert"
+          className="mx-auto mt-6 max-w-xl rounded-xl border border-red-500/20 bg-red-500/10 px-4 py-3 text-center text-sm text-red-300"
+        >
+          {error}
+        </p>
+      )}
     </section>
   );
 }
