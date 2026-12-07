@@ -1,4 +1,4 @@
-yt-dlp
+yt-dlp[default]
 deepgram-sdk
 google-genai
 pydantic

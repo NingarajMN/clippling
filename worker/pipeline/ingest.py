@@ -128,7 +128,13 @@ def ingest_video(source: str, tmp_root: Path | str = "tmp", job_id: str | None =
             print(f"[ingest] Downloading video via yt_dlp -> {video_path}")
             cookie_path, cleanup_cookie = _prepare_cookie_file(job_dir)
             ydl_opts: dict = {
-                "format": "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[height<=720][ext=mp4]/best",
+                "format": (
+                    "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]"
+                    "/bestvideo[height<=720]+bestaudio"
+                    "/best[height<=720]"
+                    "/bestvideo+bestaudio"
+                    "/best"
+                ),
                 "merge_output_format": "mp4",
                 "noplaylist": True,
                 "outtmpl": str(video_path),
