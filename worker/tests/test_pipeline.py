@@ -27,7 +27,7 @@ from pipeline.db import (
     reserve_job_credits,
     update_job,
 )
-from pipeline.highlight import _snap_to_words
+from pipeline.highlight import FALLBACK_MODELS, _call_gemini, _snap_to_words
 from pipeline.ingest import (
     MAX_DURATION_SEC,
     MIN_DURATION_SEC,
@@ -110,6 +110,37 @@ class TestCutAndHighlight(unittest.TestCase):
 
         # Empty word list returns rounded inputs
         self.assertEqual(_snap_to_words(1.234, 9.876, []), (1.23, 9.88))
+
+    def test_call_gemini_sets_timeout_and_falls_back_on_timeout(self):
+        self.assertNotIn("gemini-2.5-flash", FALLBACK_MODELS)
+        good_json = json.dumps(
+            {
+                "clips": [
+                    {
+                        "title": "Strong Hook",
+                        "start_sec": 0.0,
+                        "end_sec": 35.0,
+                        "hook_reason": "Clear insight",
+                        "virality_score": 88,
+                    }
+                ]
+            }
+        )
+        fake_client = MagicMock()
+        fake_client.models.generate_content.side_effect = [
+            TimeoutError("request timed out"),
+            MagicMock(text=good_json),
+        ]
+        with (
+            patch.dict(os.environ, {"GEMINI_API_KEY": "test-key", "GEMINI_TIMEOUT_MS": "25000"}, clear=False),
+            patch("pipeline.highlight.genai.Client", return_value=fake_client) as m_client,
+            patch("pipeline.highlight.time.sleep"),
+        ):
+            plan = _call_gemini("pick clips")
+            self.assertEqual(len(plan.clips), 1)
+            self.assertEqual(plan.clips[0].title, "Strong Hook")
+            self.assertEqual(m_client.call_args.kwargs["http_options"].timeout, 25000)
+            self.assertEqual(fake_client.models.generate_content.call_count, 2)
 
     def test_can_use_stream_copy_only_near_keyframe(self):
         keyframes = [0.0, 4.0, 8.0]

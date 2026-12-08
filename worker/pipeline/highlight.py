@@ -5,6 +5,7 @@ import os
 import time
 from pathlib import Path
 
+import httpx
 from dotenv import load_dotenv
 from google import genai
 from google.genai import errors, types
@@ -13,13 +14,13 @@ from pydantic import BaseModel, Field
 load_dotenv()
 
 FALLBACK_MODELS = [
-    "gemini-2.5-flash",
     "gemini-3.6-flash",
     "gemini-3.5-flash",
     "gemini-3.5-flash-lite",
-    "gemini-3.8-flash",
     "gemini-3.7-flash",
+    "gemini-3.8-flash",
 ]
+DEFAULT_GEMINI_TIMEOUT_MS = 35_000
 
 
 class ClipCandidate(BaseModel):
@@ -51,23 +52,32 @@ def _call_gemini(prompt: str) -> HighlightPlan:
     if not api_key:
         raise RuntimeError("Missing GEMINI_API_KEY in .env")
 
-    client = genai.Client(api_key=api_key)
+    timeout_ms = max(5_000, int(os.getenv("GEMINI_TIMEOUT_MS", str(DEFAULT_GEMINI_TIMEOUT_MS))))
+    client = genai.Client(
+        api_key=api_key,
+        http_options=types.HttpOptions(timeout=timeout_ms),
+    )
     last_err: Exception | None = None
 
     for model_name in FALLBACK_MODELS:
         try:
             print(f"[highlight] Calling {model_name}...")
+            cfg_kwargs: dict = {
+                "response_mime_type": "application/json",
+                "response_schema": HighlightPlan,
+                "temperature": 0.3,
+            }
+            # Bound latency on Flash reasoning models; -lite models reject thinking_budget=0 with 400.
+            if not model_name.endswith("-lite"):
+                cfg_kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
+
             resp = client.models.generate_content(
                 model=model_name,
                 contents=prompt,
-                config=types.GenerateContentConfig(
-                    response_mime_type="application/json",
-                    response_schema=HighlightPlan,
-                    temperature=0.3,
-                ),
+                config=types.GenerateContentConfig(**cfg_kwargs),
             )
             return HighlightPlan.model_validate_json(resp.text)
-        except (errors.ServerError, errors.ClientError) as exc:
+        except (errors.ServerError, errors.ClientError, httpx.HTTPError, TimeoutError, ValueError) as exc:
             print(f"[highlight] {model_name} failed ({exc}); trying next fallback immediately...")
             last_err = exc
             time.sleep(0.5)
