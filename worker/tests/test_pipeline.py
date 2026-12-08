@@ -2,14 +2,31 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import cv2
+
 from pipeline.captions import _fmt_ass_time, _group_words, generate_ass
-from pipeline.cut import _slugify
-from pipeline.db import deduct_job_credits, insert_clips, update_job
+from pipeline.cut import (
+    _align_clip_words,
+    _can_use_stream_copy,
+    _probe_keyframes,
+    _slugify,
+    cut_clips,
+)
+from pipeline.db import (
+    deduct_job_credits,
+    insert_clips,
+    reconcile_job_credits,
+    release_job_reservation,
+    reserve_job_credits,
+    update_job,
+)
 from pipeline.highlight import _snap_to_words
 from pipeline.ingest import (
     MAX_DURATION_SEC,
@@ -94,6 +111,192 @@ class TestCutAndHighlight(unittest.TestCase):
         # Empty word list returns rounded inputs
         self.assertEqual(_snap_to_words(1.234, 9.876, []), (1.23, 9.88))
 
+    def test_can_use_stream_copy_only_near_keyframe(self):
+        keyframes = [0.0, 4.0, 8.0]
+        ok, kf = _can_use_stream_copy(keyframes, 4.0)
+        self.assertTrue(ok)
+        self.assertEqual(kf, 4.0)
+
+        ok_close, kf_close = _can_use_stream_copy(keyframes, 4.05)
+        self.assertTrue(ok_close)
+        self.assertEqual(kf_close, 4.0)
+
+        # Mid-GOP start (2.5s when prev keyframe is 0.0s) must NOT stream-copy
+        ok_mid, kf_mid = _can_use_stream_copy(keyframes, 2.5)
+        self.assertFalse(ok_mid)
+        self.assertEqual(kf_mid, 0.0)
+
+        # Missing keyframes -> conservative fallback
+        self.assertEqual(_can_use_stream_copy([], 4.0), (False, None))
+
+    def test_align_clip_words_matches_clip_timeline_and_bounds(self):
+        words = [
+            {"word": "before", "punctuated_word": "Before", "start": 1.0, "end": 1.4},
+            {"word": "first", "punctuated_word": "First", "start": 2.5, "end": 2.9},
+            {"word": "middle", "punctuated_word": "Middle", "start": 4.0, "end": 4.5},
+            {"word": "after", "punctuated_word": "After", "start": 6.0, "end": 6.4},
+        ]
+        aligned = _align_clip_words(words, timeline_origin_sec=2.5, clip_duration_sec=3.0)
+        self.assertEqual([w["word"] for w in aligned], ["first", "middle"])
+        self.assertEqual(aligned[0]["start"], 0.0)
+        self.assertEqual(aligned[0]["end"], 0.4)
+        self.assertEqual(aligned[1]["start"], 1.5)
+        self.assertEqual(aligned[1]["end"], 2.0)
+
+    @staticmethod
+    def _build_color_segmented_video(dest: Path) -> None:
+        """
+        Synthesizes an 8s 30fps H.264+AAC MP4 with strict 4s keyframes (at 0.0s and 4.0s):
+          [0s, 2s): RED, [2s, 4s): GREEN, [4s, 8s): BLUE.
+        """
+        cmd = [
+            "ffmpeg",
+            "-y",
+            "-loglevel", "error",
+            "-f", "lavfi", "-i", "color=c=red:s=160x120:r=30:d=2",
+            "-f", "lavfi", "-i", "color=c=green:s=160x120:r=30:d=2",
+            "-f", "lavfi", "-i", "color=c=blue:s=160x120:r=30:d=4",
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=8",
+            "-filter_complex", "[0:v][1:v][2:v]concat=n=3:v=1:a=0[v]",
+            "-map", "[v]",
+            "-map", "3:a",
+            "-c:v", "libx264",
+            "-preset", "ultrafast",
+            "-g", "120",
+            "-keyint_min", "120",
+            "-sc_threshold", "0",
+            "-pix_fmt", "yuv420p",
+            "-c:a", "aac",
+            "-b:a", "96k",
+            str(dest),
+        ]
+        proc = subprocess.run(cmd, capture_output=True, text=True)
+        if proc.returncode != 0:
+            raise RuntimeError(f"Failed to synthesize test video: {proc.stderr}")
+
+    @staticmethod
+    def _dominant_bgr_channel(video_path: Path, frame_index: int = 0) -> str:
+        cap = cv2.VideoCapture(str(video_path))
+        try:
+            cap.set(cv2.CAP_PROP_POS_FRAMES, frame_index)
+            ok, frame = cap.read()
+            if not ok or frame is None:
+                raise RuntimeError(f"Could not read frame {frame_index} from {video_path}")
+            b, g, r = frame.mean(axis=(0, 1))
+            channels = {"blue": float(b), "green": float(g), "red": float(r)}
+            return max(channels, key=channels.get)
+        finally:
+            cap.release()
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "ffmpeg/ffprobe required")
+    def test_cut_clips_non_keyframe_start_uses_accurate_fallback_and_aligns_captions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            job_dir = Path(tmp) / "job_timing"
+            job_dir.mkdir(parents=True)
+            out_root = Path(tmp) / "out"
+
+            src = job_dir / "source.mp4"
+            self._build_color_segmented_video(src)
+
+            keyframes = _probe_keyframes(src)
+            self.assertIn(0.0, [round(k, 1) for k in keyframes])
+            self.assertIn(4.0, [round(k, 1) for k in keyframes])
+            # Confirm 2.5s is genuinely NOT near any keyframe
+            self.assertFalse(_can_use_stream_copy(keyframes, 2.5)[0])
+
+            (job_dir / "transcript.json").write_text(
+                json.dumps(
+                    {
+                        "words": [
+                            {"word": "redpart", "punctuated_word": "RedPart", "start": 0.50, "end": 0.90},
+                            {"word": "greenstart", "punctuated_word": "GreenStart", "start": 2.50, "end": 2.95},
+                            {"word": "blueturn", "punctuated_word": "BlueTurn", "start": 4.00, "end": 4.45},
+                            {"word": "blueword", "punctuated_word": "BlueWord", "start": 4.50, "end": 4.90},
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (job_dir / "highlights.json").write_text(
+                json.dumps(
+                    [
+                        {"title": "Mid GOP Hook", "start_sec": 2.50, "end_sec": 5.50},
+                        {"title": "Keyframe Hook", "start_sec": 4.00, "end_sec": 7.00},
+                    ]
+                ),
+                encoding="utf-8",
+            )
+
+            results = cut_clips(job_dir, out_root=out_root)
+            self.assertEqual(len(results), 2)
+
+            # 1) Non-keyframe start (2.50s -> 5.50s): accurate re-encode, starts in GREEN, turns BLUE at 1.50s
+            mid = results[0]
+            self.assertEqual(mid["cut_mode"], "reencode")
+            self.assertAlmostEqual(mid["start_sec"], 2.5, places=2)
+            self.assertAlmostEqual(mid["duration_sec"], 3.0, delta=0.2)
+            mid_mp4 = Path(mid["video_path"])
+            self.assertEqual(self._dominant_bgr_channel(mid_mp4, frame_index=0), "green")
+            self.assertEqual(self._dominant_bgr_channel(mid_mp4, frame_index=50), "blue")
+
+            mid_words = json.loads(Path(mid["words_path"]).read_text(encoding="utf-8"))
+            self.assertEqual([w["word"] for w in mid_words], ["greenstart", "blueturn", "blueword"])
+            self.assertAlmostEqual(mid_words[0]["start"], 0.0, delta=0.02)
+            self.assertAlmostEqual(mid_words[1]["start"], 1.5, delta=0.02)
+
+            ass_mid = Path(tmp) / "mid.ass"
+            generate_ass(mid["words_path"], ass_mid)
+            ass_text = ass_mid.read_text(encoding="utf-8")
+            self.assertIn("Dialogue: 0,0:00:00.00,", ass_text)
+            self.assertIn("GREENSTART", ass_text)
+            self.assertIn("0:00:01.50", ass_text)
+            self.assertIn("BLUETURN", ass_text)
+            self.assertNotIn("REDPART", ass_text)
+
+            # 2) Keyframe-aligned start (4.00s -> 7.00s): uses fast stream-copy, starts in BLUE, aligns words
+            kf = results[1]
+            self.assertEqual(kf["cut_mode"], "copy")
+            self.assertAlmostEqual(kf["start_sec"], 4.0, places=2)
+            self.assertEqual(self._dominant_bgr_channel(Path(kf["video_path"]), frame_index=0), "blue")
+            kf_words = json.loads(Path(kf["words_path"]).read_text(encoding="utf-8"))
+            self.assertEqual([w["word"] for w in kf_words], ["blueturn", "blueword"])
+            self.assertAlmostEqual(kf_words[0]["start"], 0.0, delta=0.02)
+            self.assertAlmostEqual(kf_words[1]["start"], 0.5, delta=0.02)
+
+    def test_cut_clips_falls_back_to_reencode_when_stream_copy_drifts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            job_dir = Path(tmp) / "job_drift"
+            job_dir.mkdir(parents=True)
+            (job_dir / "source.mp4").write_bytes(b"fake")
+            (job_dir / "highlights.json").write_text(
+                json.dumps([{"title": "Drifted", "start_sec": 4.0, "end_sec": 7.0}]),
+                encoding="utf-8",
+            )
+            (job_dir / "transcript.json").write_text(
+                json.dumps({"words": [{"word": "hi", "punctuated_word": "Hi", "start": 4.2, "end": 4.5}]}),
+                encoding="utf-8",
+            )
+
+            def _fake_run(cmd, **_kwargs):
+                out_path = Path(cmd[-1])
+                out_path.write_bytes(b"mp4-bytes")
+                return MagicMock(returncode=0, stdout="", stderr="")
+
+            # First timing probe (after copy) shows 0.45s A/V drift -> triggers fallback; second probe is clean
+            timings = [
+                {"duration": 3.0, "video_start": 0.0, "audio_start": 0.45},
+                {"duration": 3.0, "video_start": 0.0, "audio_start": 0.0},
+            ]
+            with (
+                patch("pipeline.cut._probe_keyframes", return_value=[0.0, 4.0]),
+                patch("pipeline.cut.subprocess.run", side_effect=_fake_run),
+                patch("pipeline.cut._probe_clip_timing", side_effect=timings),
+            ):
+                results = cut_clips(job_dir, out_root=Path(tmp) / "out")
+                self.assertEqual(results[0]["cut_mode"], "reencode")
+                words = json.loads(Path(results[0]["words_path"]).read_text(encoding="utf-8"))
+                self.assertEqual(words[0]["start"], 0.2)
+
 
 class TestIngest(unittest.TestCase):
     def test_is_url(self):
@@ -156,6 +359,27 @@ class TestIngest(unittest.TestCase):
                         ingest_video("https://www.youtube.com/watch?v=abc", tmp_root=tmp, job_id="yt_with_cookie")
                 self.assertFalse((Path(tmp) / "yt_with_cookie" / "yt_cookies.txt").exists())
 
+    def test_ingest_video_youtube_reserves_before_downloading(self):
+        ydl_inst = MagicMock()
+        ydl_inst.extract_info.return_value = {"duration": 600, "title": "Long Talk"}
+        cm = MagicMock()
+        cm.__enter__.return_value = ydl_inst
+
+        def _reject_credits(dur: float) -> None:
+            raise RuntimeError(f"Not enough credits for {dur}s")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch("pipeline.ingest.yt_dlp.YoutubeDL", return_value=cm):
+                with self.assertRaisesRegex(RuntimeError, "Not enough credits"):
+                    ingest_video(
+                        "https://www.youtube.com/watch?v=abc",
+                        tmp_root=tmp,
+                        job_id="yt_precheck",
+                        on_duration_known=_reject_credits,
+                    )
+            ydl_inst.extract_info.assert_called_once_with("https://www.youtube.com/watch?v=abc", download=False)
+            ydl_inst.process_ie_result.assert_not_called()
+
     def test_probe_video_requires_audio_track(self):
         dur_proc = MagicMock(returncode=0, stdout=json.dumps({"format": {"duration": "120.5"}}), stderr="")
         no_audio = MagicMock(returncode=0, stdout="", stderr="")
@@ -215,6 +439,39 @@ class TestDbAndStorage(unittest.TestCase):
                 self.assertEqual(
                     m_rpc.call_args.kwargs["json"],
                     {"p_user_id": "user-1", "p_job_id": "job123", "p_minutes": 3},
+                )
+
+            reserve_resp = MagicMock(status_code=200, text="{}")
+            reserve_resp.json.return_value = {"ok": True, "reserved_minutes": 5, "credits_remaining": 25}
+            with patch("pipeline.db.httpx.post", return_value=reserve_resp) as m_res:
+                res = reserve_job_credits("user-1", "job123", 5)
+                self.assertTrue(res["ok"])
+                self.assertTrue(m_res.call_args.args[0].endswith("/rpc/reserve_job_credits"))
+                self.assertEqual(
+                    m_res.call_args.kwargs["json"],
+                    {"p_user_id": "user-1", "p_job_id": "job123", "p_target_minutes": 5},
+                )
+
+            rel_resp = MagicMock(status_code=200, text="{}")
+            rel_resp.json.return_value = {"ok": True, "refunded_minutes": 5, "credits_remaining": 30}
+            with patch("pipeline.db.httpx.post", return_value=rel_resp) as m_rel:
+                rel = release_job_reservation("user-1", "job123")
+                self.assertEqual(rel["refunded_minutes"], 5)
+                self.assertTrue(m_rel.call_args.args[0].endswith("/rpc/release_job_reservation"))
+                self.assertEqual(
+                    m_rel.call_args.kwargs["json"],
+                    {"p_user_id": "user-1", "p_job_id": "job123"},
+                )
+
+            rec_resp = MagicMock(status_code=200, text="{}")
+            rec_resp.json.return_value = {"ok": True, "charged_minutes": 4, "refunded_minutes": 1}
+            with patch("pipeline.db.httpx.post", return_value=rec_resp) as m_rec:
+                rec = reconcile_job_credits("user-1", "job123", 4)
+                self.assertEqual(rec["charged_minutes"], 4)
+                self.assertTrue(m_rec.call_args.args[0].endswith("/rpc/reconcile_job_credits"))
+                self.assertEqual(
+                    m_rec.call_args.kwargs["json"],
+                    {"p_user_id": "user-1", "p_job_id": "job123", "p_final_minutes": 4},
                 )
 
     def test_upload_file_to_storage(self):

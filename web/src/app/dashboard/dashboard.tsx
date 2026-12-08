@@ -164,7 +164,11 @@ export function Dashboard({ initialData, email }: { initialData: DashboardData; 
             </p>
           )}
           <div className="mt-5">
-            <NewJobForm disabled={outOfCredits} onCreated={refresh} />
+            <NewJobForm
+              disabled={outOfCredits}
+              creditsRemaining={profile.credits_remaining}
+              onCreated={refresh}
+            />
           </div>
         </section>
 

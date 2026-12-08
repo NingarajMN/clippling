@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { safeNext } from "@/lib/safe-next";
 import {
+  estimateReservedMinutes,
   normalizeYouTubeUrl,
   sanitizeFilename,
   shortId,
@@ -75,6 +76,17 @@ test("shortId generates URL-safe lowercase alphanumeric IDs of requested length"
   assert.match(shortId(10), /^[a-z0-9]{10}$/);
 });
 
+test("estimateReservedMinutes rounds up positive durations and defaults to 1 min", () => {
+  assert.equal(estimateReservedMinutes(undefined), 1);
+  assert.equal(estimateReservedMinutes(null), 1);
+  assert.equal(estimateReservedMinutes(0), 1);
+  assert.equal(estimateReservedMinutes(-30), 1);
+  assert.equal(estimateReservedMinutes(Number.NaN), 1);
+  assert.equal(estimateReservedMinutes(60), 1);
+  assert.equal(estimateReservedMinutes(61), 2);
+  assert.equal(estimateReservedMinutes(600), 10);
+});
+
 test("triggerWorker validates env vars, sends Bearer auth, and handles responses", async () => {
   const origUrl = process.env.WORKER_URL;
   const origSecret = process.env.WORKER_SECRET;
@@ -90,11 +102,14 @@ test("triggerWorker validates env vars, sends Bearer auth, and handles responses
   };
 
   try {
-    // Missing env
+    // Missing env or whitespace-only secret fails closed
     delete process.env.WORKER_URL;
     await assert.rejects(() => triggerWorker(payload), /Worker is not configured/);
 
     process.env.WORKER_URL = "https://worker.example.com/";
+    process.env.WORKER_SECRET = "   ";
+    await assert.rejects(() => triggerWorker(payload), /Worker is not configured/);
+
     process.env.WORKER_SECRET = "super-secret";
 
     // Happy path

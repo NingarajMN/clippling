@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import unquote, urlparse
@@ -112,7 +113,12 @@ def _probe_video(video_path: Path) -> float:
     return duration
 
 
-def ingest_video(source: str, tmp_root: Path | str = "tmp", job_id: str | None = None) -> IngestResult:
+def ingest_video(
+    source: str,
+    tmp_root: Path | str = "tmp",
+    job_id: str | None = None,
+    on_duration_known: Callable[[float], None] | None = None,
+) -> IngestResult:
     job_id = job_id or uuid.uuid4().hex[:10]
     job_dir = Path(tmp_root) / job_id
     job_dir.mkdir(parents=True, exist_ok=True)
@@ -145,8 +151,25 @@ def ingest_video(source: str, tmp_root: Path | str = "tmp", job_id: str | None =
                 ydl_opts["cookiefile"] = str(cookie_path)
             try:
                 with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                    info = ydl.extract_info(source.strip(), download=True)
-                    title = info.get("title", "YouTube Video")
+                    if on_duration_known is not None:
+                        meta = ydl.extract_info(source.strip(), download=False)
+                        est_dur = meta.get("duration") if isinstance(meta, dict) else None
+                        if est_dur is not None:
+                            est_dur_f = float(est_dur)
+                            if est_dur_f < MIN_DURATION_SEC:
+                                raise ValueError(
+                                    f"Video too short ({est_dur_f:.1f}s). Minimum is {MIN_DURATION_SEC}s."
+                                )
+                            if est_dur_f > MAX_DURATION_SEC:
+                                raise ValueError(
+                                    f"Video too long ({est_dur_f:.1f}s). Maximum is {MAX_DURATION_SEC}s."
+                                )
+                            # Reserve full estimated source duration BEFORE downloading the video.
+                            on_duration_known(est_dur_f)
+                        info = ydl.process_ie_result(meta, download=True)
+                    else:
+                        info = ydl.extract_info(source.strip(), download=True)
+                    title = (info or {}).get("title", "YouTube Video")
             except yt_dlp.utils.DownloadError as exc:
                 msg = str(exc)
                 if "Sign in to confirm" in msg:
@@ -176,6 +199,10 @@ def ingest_video(source: str, tmp_root: Path | str = "tmp", job_id: str | None =
         raise ValueError(f"Video too short ({duration_sec:.1f}s). Minimum is {MIN_DURATION_SEC}s.")
     if duration_sec > MAX_DURATION_SEC:
         raise ValueError(f"Video too long ({duration_sec:.1f}s). Maximum is {MAX_DURATION_SEC}s.")
+
+    # Confirm/adjust credit reservation against probed source duration BEFORE expensive audio/STT/LLM work.
+    if on_duration_known is not None:
+        on_duration_known(duration_sec)
 
     print(f"[ingest] Extracting 16 kHz mono audio -> {audio_path}")
     _run([

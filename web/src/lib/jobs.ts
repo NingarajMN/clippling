@@ -4,8 +4,18 @@ import { randomBytes } from "node:crypto";
 export const UPLOADS_BUCKET = process.env.SUPABASE_UPLOADS_BUCKET ?? "uploads";
 export const MAX_UPLOAD_MB = Number(process.env.MAX_UPLOAD_MB ?? 500);
 export const MAX_ACTIVE_JOBS = Number(process.env.MAX_ACTIVE_JOBS ?? 3);
+export const MIN_SOURCE_DURATION_SEC = 60;
+export const MAX_SOURCE_DURATION_SEC = 7200;
 /** How long the worker's signed download URL for an uploaded MP4 stays valid. */
 export const UPLOAD_SIGNED_URL_TTL_SEC = 60 * 60 * 6;
+
+/** Calculates upfront minutes to reserve from an estimated duration in seconds (minimum 1 min). */
+export function estimateReservedMinutes(durationSec?: number | null): number {
+  if (typeof durationSec === "number" && Number.isFinite(durationSec) && durationSec > 0) {
+    return Math.max(1, Math.ceil(durationSec / 60));
+  }
+  return 1;
+}
 
 const ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
 
@@ -80,7 +90,7 @@ type WorkerPayload = {
  */
 export async function triggerWorker(payload: WorkerPayload): Promise<{ waitUntilDone: () => Promise<void> }> {
   const workerBase = process.env.WORKER_URL?.trim();
-  const secret = process.env.WORKER_SECRET;
+  const secret = process.env.WORKER_SECRET?.trim();
   if (!workerBase || !secret) throw new Error("Worker is not configured (WORKER_URL / WORKER_SECRET).");
 
   const endpoint = new URL("jobs", workerBase.endsWith("/") ? workerBase : `${workerBase}/`);

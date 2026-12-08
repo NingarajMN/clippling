@@ -7,14 +7,17 @@ type Tab = "youtube" | "upload";
 
 export function NewJobForm({
   disabled,
+  creditsRemaining,
   onCreated,
 }: {
   disabled: boolean;
+  creditsRemaining?: number;
   onCreated: () => Promise<void> | void;
 }) {
   const [tab, setTab] = useState<Tab>("youtube");
   const [url, setUrl] = useState("");
   const [file, setFile] = useState<File | null>(null);
+  const [fileDurationSec, setFileDurationSec] = useState<number | null>(null);
   const [numClips, setNumClips] = useState(3);
   const [captionStyle, setCaptionStyle] = useState<"classic" | "clean" | "neon">("classic");
   const [phase, setPhase] = useState<null | "uploading" | "submitting">(null);
@@ -26,6 +29,13 @@ export function NewJobForm({
   const [dragOver, setDragOver] = useState(false);
 
   const busy = phase !== null;
+  const estimatedUploadMinutes =
+    fileDurationSec != null && fileDurationSec > 0 ? Math.max(1, Math.ceil(fileDurationSec / 60)) : null;
+  const exceedsCredits =
+    tab === "upload" &&
+    estimatedUploadMinutes != null &&
+    creditsRemaining != null &&
+    estimatedUploadMinutes > creditsRemaining;
 
   async function createJob(body: Record<string, unknown>) {
     setPhase("submitting");
@@ -52,9 +62,20 @@ export function NewJobForm({
         setUrl("");
       } else {
         if (!file) throw new Error("Choose a video file first.");
+        if (exceedsCredits && estimatedUploadMinutes != null && creditsRemaining != null) {
+          throw new Error(
+            `Not enough credits: this video is ~${estimatedUploadMinutes} min, but you only have ${creditsRemaining} min remaining.`,
+          );
+        }
         const path = await uploadFile(file, setProgress, () => setPhase("uploading"));
-        await createJob({ source_type: "upload", storage_path: path, title: file.name.replace(/\.[^.]+$/, "") });
+        await createJob({
+          source_type: "upload",
+          storage_path: path,
+          title: file.name.replace(/\.[^.]+$/, ""),
+          ...(fileDurationSec != null ? { estimated_duration_sec: fileDurationSec } : {}),
+        });
         setFile(null);
+        setFileDurationSec(null);
         if (fileInput.current) fileInput.current.value = "";
       }
       setSuccess("Job queued! Clips usually appear in a few minutes.");
@@ -68,7 +89,13 @@ export function NewJobForm({
     }
   }
 
-  function pickFile(f: File | undefined) {
+  function clearFile() {
+    setFile(null);
+    setFileDurationSec(null);
+    if (fileInput.current) fileInput.current.value = "";
+  }
+
+  async function pickFile(f: File | undefined) {
     if (!f) return;
     if (!f.type.startsWith("video/")) {
       setError("Please choose a video file (MP4, MOV, WebM).");
@@ -76,6 +103,9 @@ export function NewJobForm({
     }
     setError(null);
     setFile(f);
+    setFileDurationSec(null);
+    const dur = await readVideoDuration(f);
+    setFileDurationSec(dur);
   }
 
   return (
@@ -109,7 +139,7 @@ export function NewJobForm({
       </div>
 
       <div className="flex flex-col gap-3 lg:flex-row">
-        <div className="flex-1">
+        <div className="min-w-0 flex-1">
           {tab === "youtube" ? (
             <input
               type="url"
@@ -124,6 +154,7 @@ export function NewJobForm({
           ) : (
             <div
               onDragOver={(e) => {
+                if (busy || disabled) return;
                 e.preventDefault();
                 setDragOver(true);
               }}
@@ -131,42 +162,58 @@ export function NewJobForm({
               onDrop={(e) => {
                 e.preventDefault();
                 setDragOver(false);
-                pickFile(e.dataTransfer.files?.[0]);
+                if (busy || disabled) return;
+                void pickFile(e.dataTransfer.files?.[0]);
               }}
-              onClick={() => !busy && fileInput.current?.click()}
-              className={`flex h-12 cursor-pointer items-center gap-3 rounded-xl border border-dashed px-4 text-sm transition ${
-                dragOver ? "border-violet-400 bg-violet-500/10" : "border-white/15 bg-zinc-950 hover:border-white/30"
-              }`}
+              className={`flex h-12 items-center gap-2 rounded-xl border border-dashed px-3 text-sm transition focus-within:border-violet-500 focus-within:ring-2 focus-within:ring-violet-500/40 ${
+                dragOver
+                  ? "border-violet-400 bg-violet-500/10"
+                  : "border-white/15 bg-zinc-950 hover:border-white/30"
+              } ${busy || disabled ? "opacity-60" : ""}`}
             >
               <input
                 ref={fileInput}
                 type="file"
                 accept="video/mp4,video/quicktime,video/webm"
-                className="hidden"
-                onChange={(e) => pickFile(e.target.files?.[0])}
+                tabIndex={-1}
+                aria-hidden="true"
+                disabled={busy || disabled}
+                className="sr-only"
+                onChange={(e) => void pickFile(e.target.files?.[0])}
               />
-              <FileVideo className="size-4 shrink-0 text-zinc-500" />
-              {file ? (
-                <>
-                  <span className="truncate">{file.name}</span>
-                  <span className="shrink-0 text-zinc-500">{(file.size / 1024 / 1024).toFixed(1)} MB</span>
-                  {!busy && (
-                    <button
-                      type="button"
-                      aria-label="Remove file"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setFile(null);
-                        if (fileInput.current) fileInput.current.value = "";
-                      }}
-                      className="ml-auto text-zinc-500 hover:text-white"
-                    >
-                      <X className="size-4" />
-                    </button>
-                  )}
-                </>
-              ) : (
-                <span className="text-zinc-500">Drop a video here or click to browse</span>
+              <button
+                type="button"
+                disabled={busy || disabled}
+                onClick={() => fileInput.current?.click()}
+                aria-label={
+                  file
+                    ? `Selected video ${file.name}. Press Enter or Space to choose a different video.`
+                    : "Upload video file. Drop a video here or press Enter or Space to browse."
+                }
+                className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-3 text-left focus:outline-none disabled:cursor-not-allowed"
+              >
+                <FileVideo className="size-4 shrink-0 text-zinc-500" />
+                {file ? (
+                  <>
+                    <span className="truncate">{file.name}</span>
+                    <span className="shrink-0 text-zinc-500">
+                      {(file.size / 1024 / 1024).toFixed(1)} MB
+                      {estimatedUploadMinutes != null ? ` · ~${estimatedUploadMinutes} min` : ""}
+                    </span>
+                  </>
+                ) : (
+                  <span className="truncate text-zinc-500">Drop a video here or click to browse</span>
+                )}
+              </button>
+              {file && !busy && (
+                <button
+                  type="button"
+                  aria-label="Remove file"
+                  onClick={clearFile}
+                  className="shrink-0 rounded-md p-1 text-zinc-500 transition hover:bg-white/5 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
+                >
+                  <X className="size-4" />
+                </button>
               )}
             </div>
           )}
@@ -209,7 +256,7 @@ export function NewJobForm({
           </label>
           <button
             type="submit"
-            disabled={busy || disabled || (tab === "upload" && !file)}
+            disabled={busy || disabled || exceedsCredits || (tab === "upload" && !file)}
             className="flex h-12 flex-1 items-center justify-center gap-2 rounded-xl bg-violet-600 px-5 text-sm font-medium transition hover:bg-violet-500 disabled:cursor-not-allowed disabled:opacity-50 lg:flex-none"
           >
             {busy ? <Loader2 className="size-4 animate-spin" /> : <Wand2 className="size-4" />}
@@ -230,6 +277,12 @@ export function NewJobForm({
       {disabled && (
         <p className="mt-3 rounded-lg bg-amber-500/10 px-3 py-2 text-sm text-amber-200">
           You&apos;ve used all your minutes. Upgrade to keep creating Shorts.
+        </p>
+      )}
+      {!disabled && exceedsCredits && estimatedUploadMinutes != null && creditsRemaining != null && (
+        <p role="alert" className="mt-3 rounded-lg bg-amber-500/10 px-3 py-2 text-sm text-amber-200">
+          This video is ~{estimatedUploadMinutes} min, which exceeds your {creditsRemaining} min remaining.
+          Choose a shorter video or upgrade your plan.
         </p>
       )}
       {error && (
@@ -295,4 +348,36 @@ async function uploadFile(
   });
 
   return data.path;
+}
+
+/** Reads local video duration via HTMLVideoElement metadata (returns null if unreadable). */
+function readVideoDuration(file: File): Promise<number | null> {
+  return new Promise((resolve) => {
+    if (typeof document === "undefined" || typeof URL === "undefined") {
+      resolve(null);
+      return;
+    }
+    const video = document.createElement("video");
+    const objectUrl = URL.createObjectURL(file);
+    let settled = false;
+    const finish = (value: number | null) => {
+      if (settled) return;
+      settled = true;
+      URL.revokeObjectURL(objectUrl);
+      video.removeAttribute("src");
+      video.load();
+      resolve(value);
+    };
+    const timer = setTimeout(() => finish(null), 5000);
+    video.preload = "metadata";
+    video.onloadedmetadata = () => {
+      clearTimeout(timer);
+      finish(Number.isFinite(video.duration) && video.duration > 0 ? video.duration : null);
+    };
+    video.onerror = () => {
+      clearTimeout(timer);
+      finish(null);
+    };
+    video.src = objectUrl;
+  });
 }

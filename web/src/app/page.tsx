@@ -25,24 +25,24 @@ const STEPS = [
     icon: ScanFace,
     title: "AI finds hooks, tracks faces & captions",
     description:
-      "Deepgram transcribes word-by-word, Gemini picks viral moments, OpenCV keeps speakers centered in 9:16, and animated captions are burned in.",
+      "Deepgram transcribes word-by-word, Gemini picks viral moments, OpenCV tracks the largest face in frame to center 9:16 video, and animated captions are burned in.",
   },
   {
     step: "03",
     icon: Download,
     title: "Preview scores & download ready-to-post",
     description:
-      "Review each Short with its 1–100 virality score and hook breakdown, then download crisp 1080×1920 MP4s.",
+      "Review each Short with its 1–100 virality score and hook breakdown, then download crisp 720×1280 HD MP4s.",
   },
 ] as const;
 
 export default function HomePage() {
   return (
-    <div className="flex flex-1 flex-col">
+    <div className="flex flex-1 flex-col overflow-x-clip">
       {/* Header */}
       <header className="sticky top-0 z-20 border-b border-white/10 bg-zinc-950/80 backdrop-blur">
-        <div className="mx-auto flex h-16 w-full max-w-6xl items-center justify-between px-4">
-          <Link href="/" className="flex items-center gap-2 font-semibold">
+        <div className="mx-auto flex h-16 w-full max-w-6xl items-center justify-between gap-2 px-4">
+          <Link href="/" className="flex shrink-0 items-center gap-2 font-semibold">
             <span className="grid size-8 place-items-center rounded-lg bg-violet-600">
               <Scissors className="size-4" />
             </span>
@@ -61,13 +61,16 @@ export default function HomePage() {
             </a>
           </nav>
 
-          <div className="flex items-center gap-3 text-sm">
-            <Link href="/login" className="px-3 py-1.5 text-zinc-300 transition hover:text-white">
+          <div className="flex shrink-0 items-center gap-2 text-sm sm:gap-3">
+            <Link
+              href="/login"
+              className="whitespace-nowrap px-2.5 py-1.5 text-zinc-300 transition hover:text-white sm:px-3"
+            >
               Sign in
             </Link>
             <Link
               href="/login"
-              className="rounded-xl bg-violet-600 px-4 py-2 font-medium text-white transition hover:bg-violet-500"
+              className="whitespace-nowrap rounded-xl bg-violet-600 px-3 py-2 font-medium text-white transition hover:bg-violet-500 sm:px-4"
             >
               Start free
             </Link>
@@ -80,9 +83,9 @@ export default function HomePage() {
         <section className="relative overflow-hidden">
           <div className="pointer-events-none absolute inset-0 -z-10 bg-[radial-gradient(ellipse_at_top,rgba(139,92,246,0.28),transparent_60%)]" />
           <div className="mx-auto grid w-full max-w-6xl items-center gap-12 px-4 py-16 lg:grid-cols-12 lg:py-24">
-            <div className="lg:col-span-7">
-              <span className="inline-flex items-center gap-2 rounded-full border border-violet-500/30 bg-violet-500/10 px-3 py-1 text-xs font-medium text-violet-300">
-                <Sparkles className="size-3.5" />
+            <div className="min-w-0 lg:col-span-7">
+              <span className="inline-flex max-w-full flex-wrap items-center gap-2 rounded-full border border-violet-500/30 bg-violet-500/10 px-3 py-1 text-xs font-medium text-violet-300">
+                <Sparkles className="size-3.5 shrink-0" />
                 AI Shorts generator for YouTube, Reels & TikTok
               </span>
               <h1 className="mt-5 text-4xl font-bold tracking-tight sm:text-5xl lg:text-6xl">
@@ -94,7 +97,8 @@ export default function HomePage() {
               </h1>
               <p className="mt-5 max-w-xl text-base text-zinc-400 sm:text-lg">
                 Paste a YouTube link or upload an MP4. Clippling finds the highest-retention hooks,
-                auto-reframes speakers to vertical 9:16, and burns in word-by-word animated captions.
+                tracks the largest face in frame to reframe into vertical 9:16, and burns in
+                word-by-word animated captions.
               </p>
 
               <div className="mt-8 flex flex-wrap items-center gap-3">
@@ -116,37 +120,37 @@ export default function HomePage() {
                 30 free minutes included · No credit card required
               </p>
 
-              <div className="mt-8 grid max-w-md grid-cols-3 gap-4 border-t border-white/10 pt-6 text-xs text-zinc-400">
-                <div>
-                  <p className="text-base font-semibold text-white">9:16 HD</p>
-                  Face-tracked crop
+              <div className="mt-8 grid max-w-md grid-cols-3 gap-3 border-t border-white/10 pt-6 text-xs text-zinc-400 sm:gap-4">
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold text-white sm:text-base">9:16 HD</p>
+                  Largest-face crop
                 </div>
-                <div>
-                  <p className="text-base font-semibold text-white">Word-synced</p>
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold text-white sm:text-base">Word-synced</p>
                   ASS animated subs
                 </div>
-                <div>
-                  <p className="text-base font-semibold text-white">1–100</p>
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold text-white sm:text-base">1–100</p>
                   AI virality score
                 </div>
               </div>
             </div>
 
             {/* Product Demo Visual */}
-            <div id="demo" className="lg:col-span-5">
+            <div id="demo" className="min-w-0 lg:col-span-5">
               <div className="rounded-3xl border border-white/10 bg-zinc-900/70 p-4 shadow-2xl backdrop-blur">
                 {/* Source bar */}
-                <div className="flex items-center gap-2 rounded-xl border border-white/10 bg-zinc-950 px-3 py-2 text-xs text-zinc-400">
+                <div className="flex min-w-0 items-center gap-2 rounded-xl border border-white/10 bg-zinc-950 px-3 py-2 text-xs text-zinc-400">
                   <Link2 className="size-3.5 shrink-0 text-violet-400" />
-                  <span className="truncate">youtube.com/watch?v=founder-podcast-ep42</span>
-                  <span className="ml-auto shrink-0 rounded-md bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-300">
+                  <span className="min-w-0 flex-1 truncate">youtube.com/watch?v=founder-podcast-ep42</span>
+                  <span className="shrink-0 rounded-md bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-300">
                     5 clips ready
                   </span>
                 </div>
 
                 {/* 9:16 Short preview mock */}
-                <div className="mt-4 grid grid-cols-5 items-center gap-3">
-                  <div className="col-span-3">
+                <div className="mt-4 grid grid-cols-1 items-center gap-3 sm:grid-cols-5">
+                  <div className="mx-auto w-full max-w-[240px] min-w-0 sm:col-span-3 sm:max-w-none">
                     <div className="relative aspect-[9/16] overflow-hidden rounded-2xl border border-white/10 bg-gradient-to-b from-zinc-800 via-zinc-900 to-black p-3">
                       <div className="flex items-center justify-between">
                         <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500 px-2 py-0.5 text-[11px] font-bold text-emerald-950">
@@ -158,12 +162,12 @@ export default function HomePage() {
                         </span>
                       </div>
 
-                      {/* Face-tracking frame indicator */}
+                      {/* Largest-face tracking frame indicator */}
                       <div className="mx-auto mt-10 flex size-24 items-center justify-center rounded-2xl border border-dashed border-violet-400/70 bg-violet-500/10">
                         <ScanFace className="size-10 text-violet-300" />
                       </div>
                       <p className="mt-2 text-center text-[10px] uppercase tracking-wider text-violet-300/80">
-                        Active speaker locked
+                        Largest face tracked
                       </p>
 
                       {/* Animated caption preview */}
@@ -178,10 +182,10 @@ export default function HomePage() {
                   </div>
 
                   {/* Clip metadata side column */}
-                  <div className="col-span-2 space-y-2.5 text-xs">
+                  <div className="min-w-0 space-y-2.5 text-xs sm:col-span-2">
                     <div className="rounded-xl border border-white/10 bg-zinc-950/90 p-3">
                       <p className="flex items-center gap-1.5 font-semibold text-white">
-                        <Zap className="size-3.5 text-amber-400" />
+                        <Zap className="size-3.5 shrink-0 text-amber-400" />
                         Hook reason
                       </p>
                       <p className="mt-1 leading-relaxed text-zinc-400">
@@ -191,10 +195,10 @@ export default function HomePage() {
                     </div>
                     <div className="rounded-xl border border-white/10 bg-zinc-950/90 p-3">
                       <p className="flex items-center gap-1.5 font-semibold text-white">
-                        <Captions className="size-3.5 text-violet-400" />
+                        <Captions className="size-3.5 shrink-0 text-violet-400" />
                         Output specs
                       </p>
-                      <p className="mt-1 text-zinc-400">1080×1920 · 30fps · Word-level ASS captions</p>
+                      <p className="mt-1 text-zinc-400">720×1280 HD · 30fps · Word-level ASS captions</p>
                     </div>
                   </div>
                 </div>
@@ -246,8 +250,8 @@ export default function HomePage() {
             <Scissors className="size-3.5 text-violet-400" />
             <span className="font-semibold">Clippling</span>
           </div>
-          <p>© 2026 Clippling. Built for creators & agencies.</p>
-          <div className="flex gap-5">
+          <p className="text-center">© 2026 Clippling. Built for creators & agencies.</p>
+          <div className="flex flex-wrap justify-center gap-x-5 gap-y-2">
             <a href="#how-it-works" className="hover:text-zinc-300">
               How it works
             </a>

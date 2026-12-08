@@ -5,8 +5,11 @@ export const maxDuration = 300;
 import { createAdminClient } from "@/lib/supabase/server";
 import {
   MAX_ACTIVE_JOBS,
+  MAX_SOURCE_DURATION_SEC,
+  MIN_SOURCE_DURATION_SEC,
   UPLOADS_BUCKET,
   UPLOAD_SIGNED_URL_TTL_SEC,
+  estimateReservedMinutes,
   normalizeYouTubeUrl,
   shortId,
   triggerWorker,
@@ -34,6 +37,17 @@ type CreateJobBody = {
   num_clips?: number;
   lang?: string;
   caption_style?: string;
+  estimated_duration_sec?: number;
+};
+
+type CreateJobReservationResult = {
+  ok?: boolean;
+  error?: string;
+  job_id?: string;
+  active_jobs?: number;
+  credits_remaining?: number;
+  required_minutes?: number;
+  reserved_minutes?: number;
 };
 
 export async function POST(request: NextRequest) {
@@ -47,26 +61,37 @@ export async function POST(request: NextRequest) {
     return json({ error: "Invalid JSON body." }, 400);
   }
 
+  // 1. Validate optional estimated duration (used to reserve full upload duration upfront).
+  let estimatedDurationSec: number | null = null;
+  if (body.estimated_duration_sec !== undefined && body.estimated_duration_sec !== null) {
+    const parsed = Number(body.estimated_duration_sec);
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+      return json({ error: "Invalid video duration." }, 400);
+    }
+    if (parsed < MIN_SOURCE_DURATION_SEC) {
+      return json(
+        { error: `Video too short (${Math.round(parsed)}s). Minimum is ${MIN_SOURCE_DURATION_SEC}s.` },
+        400,
+      );
+    }
+    if (parsed > MAX_SOURCE_DURATION_SEC) {
+      return json(
+        {
+          error: `Video too long (${Math.round(parsed / 60)} min). Maximum is ${MAX_SOURCE_DURATION_SEC / 60} minutes.`,
+        },
+        400,
+      );
+    }
+    estimatedDurationSec = parsed;
+  }
+  const reservedMinutes = estimateReservedMinutes(estimatedDurationSec);
+
   const admin = createAdminClient();
 
-  // 1. Credits
+  // 2. Ensure profile exists (returns plan_tier for worker).
   const profile = await getOrCreateProfile(user, admin);
-  if (profile.credits_remaining <= 0) {
-    return json({ error: "You're out of minutes. Upgrade your plan to keep clipping." }, 402);
-  }
 
-  // 2. Abuse guard: cap concurrent jobs per user.
-  const { count: activeCount, error: countError } = await admin
-    .from("jobs")
-    .select("id", { count: "exact", head: true })
-    .eq("user_id", user.id)
-    .in("status", ["queued", "processing"]);
-  if (countError) return json({ error: countError.message }, 500);
-  if ((activeCount ?? 0) >= MAX_ACTIVE_JOBS) {
-    return json({ error: `You already have ${activeCount} jobs running. Wait for one to finish.` }, 429);
-  }
-
-  // 3. Resolve the source.
+  // 3. Resolve & validate source before locking credits.
   const numClips = Math.min(Math.max(Math.round(Number(body.num_clips) || 5), 1), 10);
   const lang = typeof body.lang === "string" && /^[a-z-]{2,8}$/i.test(body.lang) ? body.lang : "multi";
   const captionStyle: "classic" | "clean" | "neon" =
@@ -100,17 +125,42 @@ export async function POST(request: NextRequest) {
     workerSourceUrl = normalized;
   }
 
-  // 4. Insert job row.
+  // 4. Atomically enforce active-job cap + credit balance, reserve estimated minutes, and insert job row.
+  //    Locks public.profiles FOR UPDATE so concurrent requests cannot overspend.
   const jobId = shortId();
-  const { error: insertError } = await admin.from("jobs").insert({
-    id: jobId,
-    user_id: user.id,
-    source_type: sourceType,
-    source_url: storedSourceUrl,
-    title,
-    status: "queued",
+  const { data: rpcData, error: rpcError } = await admin.rpc("create_job_with_reservation", {
+    p_user_id: user.id,
+    p_job_id: jobId,
+    p_source_type: sourceType,
+    p_source_url: storedSourceUrl,
+    p_title: title,
+    p_requested_clips: numClips,
+    p_reserved_minutes: reservedMinutes,
+    p_max_active_jobs: MAX_ACTIVE_JOBS,
   });
-  if (insertError) return json({ error: `Could not create job: ${insertError.message}` }, 500);
+  if (rpcError) return json({ error: `Could not create job: ${rpcError.message}` }, 500);
+
+  const reservation = (rpcData ?? {}) as CreateJobReservationResult;
+  if (!reservation.ok) {
+    if (reservation.error === "too_many_active_jobs") {
+      return json(
+        {
+          error: `You already have ${reservation.active_jobs ?? MAX_ACTIVE_JOBS} jobs running. Wait for one to finish.`,
+        },
+        429,
+      );
+    }
+    if (reservation.error === "insufficient_credits") {
+      const avail = reservation.credits_remaining ?? 0;
+      const reqMin = reservation.required_minutes ?? reservedMinutes;
+      const msg =
+        avail <= 0
+          ? "You're out of minutes. Upgrade your plan to keep clipping."
+          : `Not enough credits: this video needs ${reqMin} min, but you only have ${avail} min remaining.`;
+      return json({ error: msg }, 402);
+    }
+    return json({ error: `Could not reserve credits: ${reservation.error ?? "unknown error"}` }, 500);
+  }
 
   // 5. Trigger worker. On Vercel, stream heartbeats inside `after()` so the serverless worker
   //    container stays active at full CPU until the video job finishes (up to maxDuration).
@@ -133,12 +183,31 @@ export async function POST(request: NextRequest) {
     }
   } catch (err) {
     const message = (err as Error).message;
+    try {
+      await admin.rpc("release_job_reservation", {
+        p_user_id: user.id,
+        p_job_id: jobId,
+      });
+    } catch {
+      // Best effort: job status update below still records the failure.
+    }
     await admin
       .from("jobs")
-      .update({ status: "failed", error_message: `Could not reach worker: ${message}`.slice(0, 500) })
+      .update({
+        status: "failed",
+        error_message: `Could not reach worker: ${message} (reserved minutes refunded)`.slice(0, 500),
+      })
       .eq("id", jobId);
     return json({ error: "Our clipping engine is unavailable. Please try again in a minute.", job_id: jobId }, 502);
   }
 
-  return json({ job_id: jobId, status: "queued" }, 201);
+  return json(
+    {
+      job_id: jobId,
+      status: "queued",
+      reserved_minutes: reservation.reserved_minutes ?? reservedMinutes,
+      credits_remaining: reservation.credits_remaining,
+    },
+    201,
+  );
 }

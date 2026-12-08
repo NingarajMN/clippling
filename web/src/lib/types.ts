@@ -1,6 +1,7 @@
-export type JobStatus = "queued" | "processing" | "done" | "failed";
+export type JobStatus = "queued" | "processing" | "done" | "partial" | "failed";
 export type SourceType = "youtube" | "upload";
 export type CaptionStyle = "classic" | "clean" | "neon";
+export type ReservationStatus = "none" | "reserved" | "settled" | "released";
 
 export type CreditLedgerEntry = {
   id: string;
@@ -37,6 +38,11 @@ export type Job = {
   duration_sec: number | null;
   status: JobStatus;
   error_message: string | null;
+  requested_clips?: number | null;
+  completed_clips?: number | null;
+  reserved_minutes?: number | null;
+  credits_charged?: number | null;
+  reservation_status?: ReservationStatus | null;
   created_at: string;
   updated_at: string | null;
   clips: Clip[];

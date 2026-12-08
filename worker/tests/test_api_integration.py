@@ -77,6 +77,25 @@ class TestWorkerHttpApi(unittest.IsolatedAsyncioTestCase):
                     self.assertIn('"completed": true', lines[-1])
                     m_stream_run.assert_called_once()
 
+    async def test_post_jobs_fails_closed_when_worker_secret_unset(self):
+        payload = {
+            "job_id": "http_job_no_secret",
+            "user_id": "user-1",
+            "source_url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        }
+        transport = httpx.ASGITransport(app=server.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            for missing in ("", "   "):
+                with patch.dict(os.environ, {"WORKER_SECRET": missing}, clear=False):
+                    with patch("server._run_job") as m_run:
+                        resp = await client.post(
+                            "/jobs",
+                            json=payload,
+                            headers={"Authorization": "Bearer anything"},
+                        )
+                        self.assertEqual(resp.status_code, 503)
+                        m_run.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

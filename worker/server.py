@@ -1,5 +1,6 @@
 ﻿from __future__ import annotations
 
+import hmac
 import json
 import math
 import os
@@ -16,7 +17,13 @@ from pydantic import BaseModel
 
 from pipeline.captions import generate_ass
 from pipeline.cut import cut_clips
-from pipeline.db import deduct_job_credits, insert_clips, update_job
+from pipeline.db import (
+    insert_clips,
+    reconcile_job_credits,
+    release_job_reservation,
+    reserve_job_credits,
+    update_job,
+)
 from pipeline.highlight import pick_highlights
 from pipeline.ingest import ingest_video
 from pipeline.reframe import reframe_to_vertical
@@ -28,6 +35,10 @@ load_dotenv()
 app = FastAPI(title="Clippling Worker API")
 
 
+class InsufficientCreditsError(RuntimeError):
+    """Raised when the user's remaining credits cannot cover the source video duration."""
+
+
 class JobRequest(BaseModel):
     job_id: str
     user_id: str
@@ -37,6 +48,26 @@ class JobRequest(BaseModel):
     plan_tier: str = "free"
     caption_style: str = "classic"
     stream: bool = False
+
+
+def _calculate_billable_minutes(
+    duration_sec: float,
+    completed_clips: int,
+    requested_clips: int,
+    is_partial: bool,
+) -> int:
+    """
+    Full completion charges ceil(duration_sec / 60).
+    Partial completion charges floor-pro-rated minutes (completed / requested), refunding the rest.
+    Zero completed clips charges 0 minutes.
+    """
+    actual_minutes = max(1, math.ceil(duration_sec / 60.0))
+    if completed_clips <= 0:
+        return 0
+    requested = max(1, requested_clips)
+    if not is_partial or completed_clips >= requested:
+        return actual_minutes
+    return min(actual_minutes, (actual_minutes * completed_clips) // requested)
 
 
 def _process_single_clip(
@@ -54,7 +85,7 @@ def _process_single_clip(
     final_short = out_dir / raw_mp4.name.replace("clip_", "short_", 1)
     ass_path = final_short.with_suffix(".ass")
 
-    # Single-pass 9:16 face-tracking + ASS captions (+ optional free watermark) cuts encoding time in half
+    # Single-pass 9:16 largest-face tracking + ASS captions (+ optional free watermark)
     generate_ass(words_json_path, ass_path, watermark=watermark, style=caption_style)
     reframe_to_vertical(raw_mp4, final_short, ass_path=ass_path)
 
@@ -67,8 +98,8 @@ def _process_single_clip(
         "title": item["title"],
         "virality_score": meta.get("virality_score"),
         "hook_reason": meta.get("hook_reason"),
-        "start_sec": meta.get("start_sec", 0.0),
-        "end_sec": meta.get("end_sec", item["duration_sec"]),
+        "start_sec": item.get("start_sec", meta.get("start_sec", 0.0)),
+        "end_sec": item.get("end_sec", meta.get("end_sec", item["duration_sec"])),
         "duration_sec": item["duration_sec"],
         "video_url": video_url,
         "words_json": words_data,
@@ -80,25 +111,58 @@ def _run_job(req: JobRequest) -> None:
     out_dir = Path("output") / req.job_id
     started_at = time.monotonic()
     soft_budget_sec = float(os.getenv("JOB_SOFT_BUDGET_SEC", "255")) if req.stream else float("inf")
-    try:
-        update_job(req.job_id, {"status": "processing"})
+    requested_clips = max(1, req.num_clips)
+    completed_count = 0
+    last_reserved_minutes: int | None = None
 
-        ingest = ingest_video(req.source_url, job_id=req.job_id)
+    def _ensure_credits_reserved(duration_sec: float) -> None:
+        nonlocal last_reserved_minutes
+        needed = max(1, math.ceil(duration_sec / 60.0))
+        if last_reserved_minutes == needed:
+            return
+        res = reserve_job_credits(req.user_id, req.job_id, needed)
+        if not res.get("ok"):
+            if res.get("error") == "insufficient_credits":
+                avail = res.get("available_minutes", res.get("credits_remaining", 0))
+                raise InsufficientCreditsError(
+                    f"Not enough credits: this video is {needed} min, but you only have "
+                    f"{avail} min available. Reserved minutes refunded."
+                )
+            raise RuntimeError(f"Could not reserve credits: {res.get('error', 'unknown')}")
+        last_reserved_minutes = needed
+
+    try:
+        update_job(
+            req.job_id,
+            {"status": "processing", "requested_clips": requested_clips, "completed_clips": 0},
+        )
+
+        ingest = ingest_video(
+            req.source_url,
+            job_id=req.job_id,
+            on_duration_known=_ensure_credits_reserved,
+        )
+        # Ensure full source duration is reserved before STT/LLM/rendering (even if ingest mocked/metadata omitted).
+        _ensure_credits_reserved(ingest.duration_sec)
         update_job(req.job_id, {"title": ingest.title, "duration_sec": ingest.duration_sec})
 
         transcribe_audio(ingest.job_dir, language=req.lang)
-        highlights = pick_highlights(ingest.job_dir, num_clips=req.num_clips)
+        highlights = pick_highlights(ingest.job_dir, num_clips=requested_clips)
         cut_items = cut_clips(ingest.job_dir)
 
         meta_by_title = {h["title"]: h for h in highlights}
-        completed_count = 0
         watermark = req.plan_tier.strip().lower() == "free"
         max_workers = max(1, int(os.getenv("CLIP_WORKERS", "1")))
+        timed_out = False
 
         if max_workers == 1:
             for item in cut_items:
-                if completed_count > 0 and (time.monotonic() - started_at) >= soft_budget_sec:
-                    print(f"[server] Soft time budget reached after {completed_count} clips; finalizing job {req.job_id}")
+                if (time.monotonic() - started_at) >= soft_budget_sec:
+                    timed_out = True
+                    print(
+                        f"[server] Soft time budget reached after {completed_count}/{requested_clips} clips; "
+                        f"stopping job {req.job_id}"
+                    )
                     break
                 row = _process_single_clip(
                     req.job_id,
@@ -110,30 +174,112 @@ def _run_job(req: JobRequest) -> None:
                 )
                 insert_clips([row])
                 completed_count += 1
+                update_job(req.job_id, {"completed_clips": completed_count})
         else:
             with ThreadPoolExecutor(max_workers=max_workers) as pool:
-                futures = [
-                    pool.submit(
-                        _process_single_clip,
-                        req.job_id,
-                        req.user_id,
-                        item,
-                        meta_by_title.get(item["title"], {}),
-                        watermark,
-                        req.caption_style,
-                    )
-                    for item in cut_items
-                ]
-                for fut in as_completed(futures):
-                    insert_clips([fut.result()])
-                    completed_count += 1
+                pending = iter(cut_items)
+                in_flight = set()
 
-        minutes_used = max(1, math.ceil(ingest.duration_sec / 60.0))
-        deduct_job_credits(req.user_id, req.job_id, minutes_used)
-        update_job(req.job_id, {"status": "done"})
+                def _submit_next() -> bool:
+                    nonlocal timed_out
+                    if (time.monotonic() - started_at) >= soft_budget_sec:
+                        timed_out = True
+                        return False
+                    try:
+                        item = next(pending)
+                    except StopIteration:
+                        return False
+                    in_flight.add(
+                        pool.submit(
+                            _process_single_clip,
+                            req.job_id,
+                            req.user_id,
+                            item,
+                            meta_by_title.get(item["title"], {}),
+                            watermark,
+                            req.caption_style,
+                        )
+                    )
+                    return True
+
+                for _ in range(max_workers):
+                    if not _submit_next():
+                        break
+
+                while in_flight:
+                    finished = next(as_completed(in_flight))
+                    in_flight.remove(finished)
+                    insert_clips([finished.result()])
+                    completed_count += 1
+                    update_job(req.job_id, {"completed_clips": completed_count})
+                    _submit_next()
+
+        if completed_count == 0:
+            release_job_reservation(req.user_id, req.job_id)
+            msg = (
+                "Time limit reached before any clips could be rendered. Reserved minutes were refunded."
+                if timed_out
+                else "No clips could be generated from this video. Reserved minutes were refunded."
+            )
+            update_job(
+                req.job_id,
+                {"status": "failed", "completed_clips": 0, "credits_charged": 0, "error_message": msg},
+            )
+            return
+
+        is_partial = timed_out or completed_count < requested_clips
+        billable_minutes = _calculate_billable_minutes(
+            ingest.duration_sec,
+            completed_count,
+            requested_clips,
+            is_partial,
+        )
+        settled = reconcile_job_credits(req.user_id, req.job_id, billable_minutes)
+        charged = int(settled.get("charged_minutes", billable_minutes))
+        refunded = int(settled.get("refunded_minutes", 0))
+
+        if is_partial:
+            prefix = "Time limit reached" if timed_out else "Partial results"
+            credit_note = (
+                f"Charged {charged} min ({refunded} min refunded)."
+                if refunded > 0
+                else f"Charged {charged} min."
+            )
+            msg = f"{prefix}: {completed_count} of {requested_clips} clips completed. {credit_note}"
+            update_job(
+                req.job_id,
+                {
+                    "status": "partial",
+                    "completed_clips": completed_count,
+                    "credits_charged": charged,
+                    "error_message": msg[:500],
+                },
+            )
+        else:
+            update_job(
+                req.job_id,
+                {
+                    "status": "done",
+                    "completed_clips": completed_count,
+                    "credits_charged": charged,
+                    "error_message": None,
+                },
+            )
     except Exception as exc:
         try:
-            update_job(req.job_id, {"status": "failed", "error_message": str(exc)[:500]})
+            release_job_reservation(req.user_id, req.job_id)
+        except Exception:
+            pass
+        try:
+            update_job(
+                req.job_id,
+                {
+                    "status": "failed",
+                    "completed_clips": completed_count,
+                    "credits_charged": 0,
+                    "error_message": str(exc)[:500],
+                },
+            )
         except Exception:
             pass
     finally:
@@ -152,8 +298,10 @@ def enqueue_job(
     background_tasks: BackgroundTasks,
     authorization: str = Header(default=""),
 ):
-    expected = os.getenv("WORKER_SECRET", "")
-    if expected and authorization != f"Bearer {expected}":
+    expected = os.getenv("WORKER_SECRET", "").strip()
+    if not expected:
+        raise HTTPException(status_code=503, detail="Worker authentication is not configured")
+    if not hmac.compare_digest(authorization, f"Bearer {expected}"):
         raise HTTPException(status_code=401, detail="Unauthorized")
 
     if req.stream:

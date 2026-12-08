@@ -61,7 +61,9 @@ export async function getDashboardData(user: Pick<User, "id" | "email">): Promis
     supabase
       .from("jobs")
       .select(
-        "id, source_type, source_url, title, duration_sec, status, error_message, created_at, updated_at, " +
+        "id, source_type, source_url, title, duration_sec, status, error_message, " +
+          "requested_clips, completed_clips, reserved_minutes, credits_charged, reservation_status, " +
+          "created_at, updated_at, " +
           "clips(id, job_id, title, virality_score, hook_reason, start_sec, end_sec, duration_sec, video_url, created_at)",
       )
       .eq("user_id", user.id)

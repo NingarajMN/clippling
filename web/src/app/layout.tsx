@@ -15,7 +15,7 @@ const geistMono = Geist_Mono({
 export const metadata: Metadata = {
   title: { default: "Clippling — Turn long videos into viral Shorts", template: "%s · Clippling" },
   description:
-    "Clippling turns YouTube videos and MP4s into 9:16 captioned vertical Shorts with AI highlight detection and face tracking.",
+    "Clippling turns YouTube videos and MP4s into 9:16 captioned vertical Shorts with AI highlight detection and largest-face tracking.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

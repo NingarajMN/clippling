@@ -46,19 +46,57 @@ def insert_clips(rows: list[dict[str, Any]]) -> None:
         raise RuntimeError(f"insert_clips failed ({resp.status_code}): {resp.text}")
 
 
-def deduct_job_credits(user_id: str, job_id: str, minutes: int) -> int:
-    """Atomically & idempotently deducts minutes via the public.deduct_job_credits RPC."""
+def _call_rpc(name: str, payload: dict[str, Any]) -> Any:
     base, headers = _config()
     rpc_headers = {**headers, "Prefer": "return=representation"}
     resp = httpx.post(
-        f"{base}/rpc/deduct_job_credits",
+        f"{base}/rpc/{name}",
         headers=rpc_headers,
-        json={"p_user_id": user_id, "p_job_id": job_id, "p_minutes": max(0, int(minutes))},
+        json=payload,
         timeout=30.0,
     )
     if resp.status_code >= 300:
-        raise RuntimeError(f"deduct_job_credits failed ({resp.status_code}): {resp.text}")
+        raise RuntimeError(f"{name} failed ({resp.status_code}): {resp.text}")
     try:
-        return int(resp.json())
+        return resp.json()
+    except Exception:
+        return {}
+
+
+def deduct_job_credits(user_id: str, job_id: str, minutes: int) -> int:
+    """Atomically & idempotently deducts minutes via the public.deduct_job_credits RPC."""
+    result = _call_rpc(
+        "deduct_job_credits",
+        {"p_user_id": user_id, "p_job_id": job_id, "p_minutes": max(0, int(minutes))},
+    )
+    try:
+        return int(result)
     except Exception:
         return 0
+
+
+def reserve_job_credits(user_id: str, job_id: str, target_minutes: int) -> dict[str, Any]:
+    """Atomically adjusts a job's reserved minutes before expensive processing starts."""
+    res = _call_rpc(
+        "reserve_job_credits",
+        {"p_user_id": user_id, "p_job_id": job_id, "p_target_minutes": max(1, int(target_minutes))},
+    )
+    return res if isinstance(res, dict) else {"ok": False, "error": "invalid_response"}
+
+
+def release_job_reservation(user_id: str, job_id: str) -> dict[str, Any]:
+    """Releases/refunds a failed job's reservation exactly once (idempotent)."""
+    res = _call_rpc(
+        "release_job_reservation",
+        {"p_user_id": user_id, "p_job_id": job_id},
+    )
+    return res if isinstance(res, dict) else {"ok": False, "error": "invalid_response"}
+
+
+def reconcile_job_credits(user_id: str, job_id: str, final_minutes: int) -> dict[str, Any]:
+    """Reconciles a job's reservation with final billable minutes without negative balances."""
+    res = _call_rpc(
+        "reconcile_job_credits",
+        {"p_user_id": user_id, "p_job_id": job_id, "p_final_minutes": max(0, int(final_minutes))},
+    )
+    return res if isinstance(res, dict) else {"ok": False, "error": "invalid_response"}

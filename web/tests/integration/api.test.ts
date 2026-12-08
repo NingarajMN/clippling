@@ -23,6 +23,8 @@ type MockState = {
   insertedJobs: Record<string, unknown>[];
   updatedJobs: { url: string; body: Record<string, unknown> }[];
   workerPayloads: Record<string, unknown>[];
+  reservations: Map<string, number>;
+  releasedJobIds: string[];
 };
 
 function makeState(overrides: Partial<MockState> = {}): MockState {
@@ -36,6 +38,8 @@ function makeState(overrides: Partial<MockState> = {}): MockState {
     insertedJobs: [],
     updatedJobs: [],
     workerPayloads: [],
+    reservations: new Map(),
+    releasedJobIds: [],
     ...overrides,
   };
 }
@@ -97,6 +101,81 @@ function withMockFetch(state: MockState, fn: () => Promise<void>) {
           JSON.stringify([
             { id: "led-1", delta_minutes: -5, reason: "job_usage", created_at: new Date().toISOString() },
           ]),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      // Supabase PostgREST RPC: create_job_with_reservation (atomic lock simulation)
+      if (url.includes("/rest/v1/rpc/create_job_with_reservation")) {
+        const args = JSON.parse(String(init?.body ?? "{}")) as {
+          p_job_id: string;
+          p_source_type: string;
+          p_source_url: string;
+          p_title: string | null;
+          p_requested_clips: number;
+          p_reserved_minutes: number;
+          p_max_active_jobs: number;
+        };
+        if (state.activeJobs >= args.p_max_active_jobs) {
+          return new Response(
+            JSON.stringify({
+              ok: false,
+              error: "too_many_active_jobs",
+              active_jobs: state.activeJobs,
+              credits_remaining: state.credits,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (state.credits < args.p_reserved_minutes) {
+          return new Response(
+            JSON.stringify({
+              ok: false,
+              error: "insufficient_credits",
+              credits_remaining: state.credits,
+              required_minutes: args.p_reserved_minutes,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        state.credits -= args.p_reserved_minutes;
+        state.activeJobs += 1;
+        state.reservations.set(args.p_job_id, args.p_reserved_minutes);
+        state.insertedJobs.push({
+          id: args.p_job_id,
+          source_type: args.p_source_type,
+          source_url: args.p_source_url,
+          title: args.p_title,
+          requested_clips: args.p_requested_clips,
+          reserved_minutes: args.p_reserved_minutes,
+        });
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            job_id: args.p_job_id,
+            reserved_minutes: args.p_reserved_minutes,
+            credits_remaining: state.credits,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      // Supabase PostgREST RPC: release_job_reservation (idempotent refund once)
+      if (url.includes("/rest/v1/rpc/release_job_reservation")) {
+        const args = JSON.parse(String(init?.body ?? "{}")) as { p_job_id: string };
+        const reserved = state.reservations.get(args.p_job_id) ?? 0;
+        if (reserved > 0) {
+          state.credits += reserved;
+          state.reservations.set(args.p_job_id, 0);
+          state.releasedJobIds.push(args.p_job_id);
+        }
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            refunded_minutes: reserved,
+            already_released: reserved === 0,
+            credits_remaining: state.credits,
+          }),
           { status: 200, headers: { "Content-Type": "application/json" } },
         );
       }
@@ -266,19 +345,89 @@ test("POST /api/jobs creates queued YouTube job and triggers worker with clamped
   })();
 });
 
-test("POST /api/jobs marks job failed and returns 502 if worker rejects", async () => {
-  const state = makeState({ workerStatus: 500, workerAccepted: false });
+test("POST /api/jobs marks job failed, refunds reservation, and returns 502 if worker rejects", async () => {
+  const state = makeState({ credits: 10, workerStatus: 500, workerAccepted: false });
   await withMockFetch(state, async () => {
     const res = await jobsRoute.POST(
       jsonReq("http://localhost:3000/api/jobs", {
-        source_type: "youtube",
-        source_url: "https://youtu.be/dQw4w9WgXcQ",
+        source_type: "upload",
+        storage_path: "user-123/abc/talk.mp4",
+        estimated_duration_sec: 240, // 4 min
       }),
     );
     assert.equal(res.status, 502);
+    assert.equal(state.credits, 10); // 4 reserved minutes refunded!
+    assert.equal(state.releasedJobIds.length, 1);
     assert.equal(state.updatedJobs.length, 1);
     assert.equal(state.updatedJobs[0].body.status, "failed");
     assert.match(String(state.updatedJobs[0].body.error_message), /Could not reach worker/);
+  })();
+});
+
+test("POST /api/jobs blocks jobs exceeding available credits and prevents concurrent overspending", async () => {
+  // Single submission exceeding remaining credits (7 min > 5 min available)
+  const overState = makeState({ credits: 5 });
+  await withMockFetch(overState, async () => {
+    const res = await jobsRoute.POST(
+      jsonReq("http://localhost:3000/api/jobs", {
+        source_type: "upload",
+        storage_path: "user-123/abc/long.mp4",
+        estimated_duration_sec: 420,
+      }),
+    );
+    assert.equal(res.status, 402);
+    const body = await res.json();
+    assert.match(body.error, /needs 7 min.*5 min remaining/);
+    assert.equal(overState.credits, 5);
+    assert.equal(overState.workerPayloads.length, 0);
+  })();
+
+  // Two concurrent 3-min submissions against 5 remaining credits -> only 1 succeeds, balance never negative
+  const raceState = makeState({ credits: 5 });
+  await withMockFetch(raceState, async () => {
+    const [r1, r2] = await Promise.all([
+      jobsRoute.POST(
+        jsonReq("http://localhost:3000/api/jobs", {
+          source_type: "upload",
+          storage_path: "user-123/abc/a.mp4",
+          estimated_duration_sec: 180,
+        }),
+      ),
+      jobsRoute.POST(
+        jsonReq("http://localhost:3000/api/jobs", {
+          source_type: "upload",
+          storage_path: "user-123/abc/b.mp4",
+          estimated_duration_sec: 180,
+        }),
+      ),
+    ]);
+    const statuses = [r1.status, r2.status].sort();
+    assert.deepEqual(statuses, [201, 402]);
+    assert.equal(raceState.credits, 2);
+    assert.equal(raceState.workerPayloads.length, 1);
+  })();
+
+  // Duration out of allowed bounds -> 400 before reserving credits
+  const boundsState = makeState({ credits: 30 });
+  await withMockFetch(boundsState, async () => {
+    const tooShort = await jobsRoute.POST(
+      jsonReq("http://localhost:3000/api/jobs", {
+        source_type: "upload",
+        storage_path: "user-123/abc/short.mp4",
+        estimated_duration_sec: 30,
+      }),
+    );
+    assert.equal(tooShort.status, 400);
+
+    const tooLong = await jobsRoute.POST(
+      jsonReq("http://localhost:3000/api/jobs", {
+        source_type: "upload",
+        storage_path: "user-123/abc/huge.mp4",
+        estimated_duration_sec: 9000,
+      }),
+    );
+    assert.equal(tooLong.status, 400);
+    assert.equal(boundsState.credits, 30);
   })();
 });
 

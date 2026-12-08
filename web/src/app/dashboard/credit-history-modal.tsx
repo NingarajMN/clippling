@@ -5,6 +5,10 @@ import type { CreditLedgerEntry, Profile } from "@/lib/types";
 
 function formatReason(reason: string): string {
   if (reason === "job_usage") return "Video clipping usage";
+  if (reason === "job_reservation") return "Video minutes reserved";
+  if (reason === "job_reservation_adjust") return "Reservation adjusted";
+  if (reason === "job_reconcile") return "Final duration adjustment";
+  if (reason === "job_refund") return "Unused / failed job refund";
   if (reason.startsWith("dodo:")) return "Dodo subscription credits";
   if (reason.startsWith("razorpay:")) return "Razorpay subscription credits";
   return reason.replace(/_/g, " ");

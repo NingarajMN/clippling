@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
+import { readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
 import { NextRequest } from "next/server";
 
 process.env.NEXT_PUBLIC_SUPABASE_URL = "https://test.supabase.co";
@@ -51,6 +53,18 @@ test("Regression: POST /api/jobs handles upload flow, invalid JSON, and lang/num
     if (url.includes("/rest/v1/profiles")) {
       return new Response(
         JSON.stringify({ id: "user-123", email: "creator@example.com", plan_tier: "pro", credits_remaining: 1 }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    if (url.includes("/rest/v1/rpc/create_job_with_reservation")) {
+      const args = JSON.parse(String(init?.body ?? "{}")) as { p_job_id: string; p_reserved_minutes: number };
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          job_id: args.p_job_id,
+          reserved_minutes: args.p_reserved_minutes,
+          credits_remaining: 0,
+        }),
         { status: 200, headers: { "Content-Type": "application/json" } },
       );
     }
@@ -192,5 +206,69 @@ test("Regression: Razorpay webhook handles cancellation downgrade and ignored ev
     assert.equal((await ignoredRes.json()).ignored, "payment.authorized");
   } finally {
     globalThis.fetch = origFetch;
+  }
+});
+
+test("Regression: UI copy aligns with largest-face tracking, mobile layout avoids overflow, dropzone is keyboard-accessible, and partial jobs render distinctly", () => {
+  const webRoot = process.cwd();
+  const repoRoot = path.resolve(webRoot, "..");
+
+  const homeSrc = readFileSync(path.join(webRoot, "src/app/page.tsx"), "utf8");
+  assert.doesNotMatch(homeSrc, /active[- ]speaker/i);
+  assert.match(homeSrc, /Largest face tracked/);
+  assert.match(homeSrc, /overflow-x-clip/);
+  assert.match(homeSrc, /grid-cols-1 items-center gap-3 sm:grid-cols-5/);
+  assert.match(homeSrc, /flex-wrap justify-center/);
+
+  const readmeSrc = readFileSync(path.join(repoRoot, "README.md"), "utf8");
+  assert.doesNotMatch(readmeSrc, /active[- ]speaker/i);
+  assert.match(readmeSrc, /Largest-Face 9:16 Tracking/);
+
+  const dropzoneSrc = readFileSync(path.join(webRoot, "src/app/dashboard/new-job-form.tsx"), "utf8");
+  assert.match(dropzoneSrc, /<button[\s\S]*?onClick=\{\(\) => fileInput\.current\?\.click\(\)\}/);
+  assert.match(dropzoneSrc, /aria-label=\{\s*file/);
+  assert.match(dropzoneSrc, /focus-within:ring-2/);
+  assert.doesNotMatch(dropzoneSrc, /onClick=\{\(\) => !busy && fileInput\.current\?\.click\(\)\}/);
+
+  const jobListSrc = readFileSync(path.join(webRoot, "src/app/dashboard/job-list.tsx"), "utf8");
+  assert.match(jobListSrc, /partial:\s*\{/);
+  assert.match(jobListSrc, /Partial \(\$\{completedClips\}\/\$\{requestedClips\}\)/);
+  assert.match(jobListSrc, /\$\{completedClips\} of \$\{requestedClips\} clips/);
+});
+
+test("Regression: Supabase migrations are reproducible from an empty project in strict order 0000 -> 0005", () => {
+  const migrationsDir = path.resolve(process.cwd(), "..", "supabase", "migrations");
+  const files = readdirSync(migrationsDir)
+    .filter((f) => f.endsWith(".sql"))
+    .sort();
+  assert.deepEqual(files, [
+    "0000_baseline_schema.sql",
+    "0001_web_mvp.sql",
+    "0002_credits_rpc.sql",
+    "0003_billing_rpc.sql",
+    "0004_table_grants.sql",
+    "0005_credit_reservations_and_partial_jobs.sql",
+  ]);
+
+  const baseline = readFileSync(path.join(migrationsDir, "0000_baseline_schema.sql"), "utf8");
+  for (const tbl of ["public.profiles", "public.jobs", "public.clips", "public.credit_ledger"]) {
+    assert.match(baseline, new RegExp(`create table if not exists ${tbl.replace(".", "\\.")}`, "i"));
+    assert.match(baseline, new RegExp(`alter table ${tbl.replace(".", "\\.")} enable row level security`, "i"));
+  }
+  assert.match(baseline, /insert into storage\.buckets[\s\S]*'clips'/i);
+
+  const migration0005 = readFileSync(
+    path.join(migrationsDir, "0005_credit_reservations_and_partial_jobs.sql"),
+    "utf8",
+  );
+  for (const fn of [
+    "reap_stale_job_reservations",
+    "create_job_with_reservation",
+    "reserve_job_credits",
+    "release_job_reservation",
+    "reconcile_job_credits",
+  ]) {
+    assert.match(migration0005, new RegExp(`create or replace function public\\.${fn}`, "i"));
+    assert.match(migration0005, new RegExp(`grant execute on function public\\.${fn}[\\s\\S]*to service_role`, "i"));
   }
 });

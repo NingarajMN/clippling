@@ -29,7 +29,7 @@ def _detect_face_center_x(frame_bgr: np.ndarray, cascade: cv2.CascadeClassifier)
     )
     if len(faces) == 0:
         return None
-    # Pick the largest detected face (active/primary subject) and map X back to source pixels
+    # Pick the largest detected face in frame and map X back to source pixels
     x, y, w, h = max(faces, key=lambda f: f[2] * f[3])
     return float((x + w / 2.0) / scale)
 
@@ -65,7 +65,7 @@ def reframe_to_vertical(
         cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
     )
 
-    # Pipe raw 1080x1920 BGR frames into FFmpeg, optionally burning ASS captions in the same single pass
+    # Pipe raw 720x1280 BGR frames into FFmpeg, optionally burning ASS captions in the same single pass
     ffmpeg_cmd = [
         "ffmpeg",
         "-y",

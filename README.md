@@ -10,7 +10,7 @@
 ![Python 3.11](https://img.shields.io/badge/Python-3.11-3776AB?style=flat-square&logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-Container-009688?style=flat-square&logo=fastapi&logoColor=white)
 ![Supabase](https://img.shields.io/badge/Supabase-Auth%20%7C%20DB%20%7C%20Storage-3ECF8E?style=flat-square&logo=supabase&logoColor=white)
-![Tests](https://img.shields.io/badge/Tests-49_Passing-22C55E?style=flat-square)
+![Tests](https://img.shields.io/badge/Tests-64_Passing-22C55E?style=flat-square)
 
 [Live Demo](https://clippling-siby.vercel.app) · [How It Works](#-how-it-works) · [Architecture](#-architecture) · [Pricing](#-plans--pricing) · [Quickstart](#-local-development) · [Deploy](#-deploy-on-vercel-services)
 
@@ -26,7 +26,7 @@ Editing a single podcast or YouTube video into vertical Shorts usually takes hou
 |---|---|
 | 🎯 **AI Viral Hook Detection** | **Gemini Flash** (with multi-model fallback) picks self-contained 30–60s hooks, scores virality (`1–100`), explains *why* the opening grabs attention, and snaps cuts to exact word boundaries. |
 | 🎙️ **Word-Level Transcription** | **Deepgram Nova-3** transcribes multi-language audio with millisecond-accurate word timestamps. |
-| 🎥 **Active-Speaker 9:16 Tracking** | **OpenCV** tracks the primary speaker's face (downscaled 320px Haar pass — ~20× faster on CPU) and smoothly pans the vertical crop. |
+| 🎥 **Largest-Face 9:16 Tracking** | **OpenCV** detects faces (downscaled 320px Haar pass — ~20× faster on CPU), tracks the largest face in frame, and smoothly pans the vertical crop. |
 | 💬 **Single-Pass Animated Captions** | Word-highlighted ASS subtitles burned in a **single FFmpeg pass** with 3 creator presets: **Yellow Pop**, **Clean Cyan**, and **Neon Violet** (plus a subtle watermark on the Free tier). |
 | 📥 **YouTube + Direct MP4 Uploads** | Paste any YouTube link or drag-and-drop MP4/MOV/WebM files straight to Supabase Storage via signed upload URLs. |
 | 🚀 **Live Progressive Shorts** | Clips appear in your 9:16 gallery **one-by-one as they render** (~25s for the first Short), with inline HTML5 preview, MP4 download, and 1-click **Copy title & hook**. |
@@ -43,17 +43,17 @@ Editing a single podcast or YouTube video into vertical Shorts usually takes hou
        │
   3. Pick Hooks    Gemini Flash ranks the top viral 30–60s segments + virality score (1–100)
        │
-  4. Fast Cut      FFmpeg stream-copy (-c copy) extracts segments in <1 second
+  4. Accurate Cut  FFmpeg stream-copy (-c copy) when keyframe-aligned; frame-accurate x264 fallback otherwise
        │
-  5. Render 9:16   Single-pass OpenCV face-tracking + ASS word-highlighted captions + upload
+  5. Render 9:16   Single-pass OpenCV largest-face tracking + ASS word-highlighted captions + upload
        │
-  6. Ship          Shorts stream live into /dashboard · credits deduct atomically via RPC
+  6. Ship          Shorts stream live into /dashboard · reserved credits reconcile atomically via RPC
 ```
 
 ### Engineering Highlights
-- **Zero-Freeze Serverless Video Processing:** On Vercel Services, `web` calls the private `worker` container over an NDJSON heartbeat stream held open by Next.js `after()` (`maxDuration = 300`), keeping the container at full CPU until encoding completes while returning `201 Queued` to the browser in `<1s`.
-- **Single-Pass Encoding Pipeline:** Reframing, ASS caption burning, and free-tier watermarking happen in **one** `libx264` pass (`720×1280` HD, `-preset ultrafast`) instead of three separate re-encodes.
-- **Idempotent Billing & Credits:** Every job deduction (`job:<id>`) and subscription renewal (`dodo:<event_id>`, `razorpay:<payment_id>`) runs through `service_role`-only Postgres RPCs with `UNIQUE(webhook_event_id)` — retries can never double-charge or double-credit.
+- **Zero-Freeze Serverless Video Processing:** On Vercel Services, `web` calls the private `worker` container over an NDJSON heartbeat stream held open by Next.js `after()` (`maxDuration = 300`), keeping the container at full CPU until encoding completes while returning `201 Queued` to the browser in `<1s`. Worker auth fails closed (`503`) if `WORKER_SECRET` is unset.
+- **Frame-Accurate Cutting & Single-Pass Encoding:** `cut.py` probes video keyframes via `ffprobe` before stream-copying so clips never snap backward off-keyframe or drift from word-level captions; non-keyframe starts use a frame-accurate `ultrafast` fallback, followed by single-pass `720×1280` reframing, ASS captions, and free-tier watermarking.
+- **Atomic Credit Reservations & Partial-Job Reconciliation:** Jobs lock the user's `profiles` row (`FOR UPDATE`), reserve estimated video minutes upfront before expensive processing, refund reservations exactly once on failure, and reconcile against actual source duration (or pro-rated partial completion on soft timeout) without ever allowing a negative balance.
 
 ---
 
@@ -106,10 +106,12 @@ clippling/
 ├── vercel.json                      # Vercel Services config (public `web` + private `worker` container + WORKER_URL binding)
 ├── .github/workflows/ci.yml         # CI: web tests, next typegen, tsc, eslint, webpack build + worker unittest
 ├── supabase/migrations/
+│   ├── 0000_baseline_schema.sql     # Baseline tables (`profiles`, `jobs`, `clips`, `credit_ledger`), RLS enablement & `clips` bucket
 │   ├── 0001_web_mvp.sql             # Signup profile trigger, updated_at trigger, RLS policies, indexes, `uploads` bucket
 │   ├── 0002_credits_rpc.sql         # Atomic & idempotent `deduct_job_credits` RPC (service_role only)
 │   ├── 0003_billing_rpc.sql         # Atomic & idempotent `grant_subscription_credits` RPC (service_role only)
-│   └── 0004_table_grants.sql        # Data API table grants for `authenticated` & `service_role`
+│   ├── 0004_table_grants.sql        # Data API table grants for `authenticated` & `service_role`
+│   └── 0005_credit_reservations_and_partial_jobs.sql # Credit reservation/release/reconcile RPCs & partial-job columns
 ├── web/                             # Next.js 16 App Router
 │   ├── src/
 │   │   ├── proxy.ts                 # Session refresh & protected route redirects
@@ -122,12 +124,12 @@ clippling/
 │   │       ├── terms/ & privacy/    # Legal pages
 │   │       ├── robots.ts & sitemap.ts
 │   │       └── api/                 # `/jobs`, `/uploads`, `/billing/checkout`, `/webhooks/dodo`, `/webhooks/razorpay`
-│   └── tests/                       # 29 tests: unit, integration, security & regression (Node 24 native runner)
+│   └── tests/                       # 33 tests: unit, integration, security & regression (Node 24 native runner)
 └── worker/                          # Python 3.11 + FastAPI + Docker
-    ├── Dockerfile                   # Python 3.11-slim + ffmpeg + libgl1 + uvicorn
-    ├── server.py                    # `/health`, `/jobs` (async & NDJSON streaming keep-alive)
+    ├── Dockerfile                   # Python 3.11-slim + Deno + ffmpeg + libgl1 + uvicorn
+    ├── server.py                    # `/health`, `/jobs` (fail-closed auth, async & NDJSON streaming keep-alive)
     ├── pipeline/                    # `ingest`, `transcribe`, `highlight`, `cut`, `reframe`, `captions`, `storage`, `db`
-    └── tests/                       # 20 tests: pipeline unit, server & FastAPI ASGI HTTP API
+    └── tests/                       # 31 tests: pipeline unit, real-FFmpeg cut alignment, server & FastAPI ASGI HTTP API
 ```
 
 </details>
@@ -136,8 +138,17 @@ clippling/
 
 ## ⚙️ Configuration & Environment Variables
 
-### 1. Supabase Migrations
-Run the 4 idempotent SQL files in [supabase/migrations/](supabase/migrations/) (`0001` → `0004`) in the Supabase SQL Editor, then add `http://localhost:3000/auth/callback` and `https://<your-domain>/**` under **Authentication → URL Configuration**.
+### 1. Supabase Migrations (Reproducible From a Fresh Project)
+Run the 6 idempotent SQL files in [supabase/migrations/](supabase/migrations/) in numerical order (`0000` → `0005`) in the Supabase SQL Editor (or via `supabase db push`):
+
+1. `0000_baseline_schema.sql` — Creates `profiles`, `jobs`, `clips`, `credit_ledger`, enables RLS, and creates the public `clips` bucket.
+2. `0001_web_mvp.sql` — Adds auth signup trigger, `updated_at` trigger, RLS read policies, indexes, and the private `uploads` bucket.
+3. `0002_credits_rpc.sql` — Adds legacy `deduct_job_credits` RPC.
+4. `0003_billing_rpc.sql` — Adds `grant_subscription_credits` RPC.
+5. `0004_table_grants.sql` — Grants `SELECT` to `authenticated` and CRUD to `service_role`.
+6. `0005_credit_reservations_and_partial_jobs.sql` — Adds job progress/reservation columns, balance/status constraints, and atomic `create_job_with_reservation`, `reserve_job_credits`, `release_job_reservation`, and `reconcile_job_credits` RPCs.
+
+Then add `http://localhost:3000/auth/callback` and `https://<your-domain>/**` under **Authentication → URL Configuration**.
 
 ### 2. Environment Variables
 
@@ -197,17 +208,17 @@ vercel dev
 
 ## 🧪 Testing & Quality Gates
 
-All **49 automated tests** (zero external test framework dependencies) run locally and on every push via [.github/workflows/ci.yml](.github/workflows/ci.yml):
+All **64 automated tests** (zero external test framework dependencies) run locally and on every push via [.github/workflows/ci.yml](.github/workflows/ci.yml):
 
 ```bash
-# Web: 29 unit, integration, security & regression tests + typecheck + lint + build
+# Web: 33 unit, integration, security & regression tests + typecheck + lint + build
 cd web
 npm test
 npx next typegen && npx tsc --noEmit
 npx eslint src tests
 npx next build --webpack
 
-# Worker: 20 pipeline, server & FastAPI ASGI HTTP tests
+# Worker: 31 pipeline, FFmpeg cut-timing, server & FastAPI ASGI HTTP tests
 cd worker
 python -m unittest discover -s tests -v
 ```
